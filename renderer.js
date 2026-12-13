@@ -342,11 +342,25 @@ function groupNames() {
   return servers.some(s => !s.group && inEnv(s)) ? [...named, UNGROUPED] : named;
 }
 
-// Side menu "All Servers": a tree of groups -> servers (Settings → General can switch it back to one item). Folded by default.
-const navTreeOn = () => { try { return localStorage.getItem('navMode') !== 'flat'; } catch { return true; } };
+// Side menu "All Servers" (Settings → General): 'tree' = groups -> servers, folded by default, a click connects;
+// 'list' = the same tree, unfolded, a click selects and a double click connects; 'flat' = one item, no tree.
+const navMode = () => { try { const m = localStorage.getItem('navMode'); return ['flat', 'list'].includes(m) ? m : 'tree'; } catch { return 'tree'; } };
 const navBgOn = () => { try { return localStorage.getItem('navBg') !== 'off'; } catch { return true; } }; // tree: server click stays on this page
 let navOpen = false;
 const navOpenGroups = new Set();
+// 'list' starts unfolded, so it remembers what was folded (localStorage navShut; '' = the whole list).
+const navShut = new Set((() => { try { return JSON.parse(localStorage.getItem('navShut')) || []; } catch { return []; } })());
+const navIsOpen = () => (navMode() === 'list' ? !navShut.has('') : navOpen);
+const navGroupOpen = name => (navMode() === 'list' ? !navShut.has(name) : navOpenGroups.has(name));
+function navFold(name) { // a group, or '' for the whole tree
+  const flip = (set, k) => { if (!set.delete(k)) set.add(k); };
+  if (navMode() === 'list') {
+    flip(navShut, name);
+    try { localStorage.setItem('navShut', JSON.stringify([...navShut])); } catch { /* not remembered */ }
+  } else if (name) flip(navOpenGroups, name);
+  else navOpen = !navOpen;
+  renderNavTree();
+}
 // Tree click on a server: open its tab but stay on the page we are on (the tree keeps the focus).
 function openInBackground(s) {
   if (!navBgOn()) return openServer(s);
@@ -364,23 +378,38 @@ function openGroupInAll(name) {
   $('.content').scrollTop = 0;
 }
 function renderNavTree() {
-  const on = navTreeOn();
+  const mode = navMode(), on = mode !== 'flat', shown = on && navIsOpen();
   $('#navCaret').hidden = !on;
-  $('#navCaret').textContent = navOpen ? '▾' : '▸';
-  $('#navTree').hidden = !on || !navOpen;
-  if (!on || !navOpen) return $('#navTree').replaceChildren();
+  $('#navCaret').textContent = shown ? '▾' : '▸';
+  $('#navTree').hidden = !shown;
+  if (!shown) return $('#navTree').replaceChildren();
+  const srvRow = s => {
+    const acts = mode === 'list' ? {
+      title: `Click: select · Double click: connect (${s.host})`,
+      onclick: () => { selSrv = s.id; paintSrvPanel(); },
+      onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); openServer(s); } },
+    } : {
+      title: `Click: connect in the background · Double click: open and focus (${s.host})`,
+      onclick: e => { if (e.detail < 2) openInBackground(s); },
+    };
+    const b = el('button', { className: 'navitem tsrv', ...acts, ondblclick: () => openServer(s), // open (or just switch to it) and focus
+      oncontextmenu: e => { e.preventDefault(); navServerMenu(s); } },
+      avMark(s.id, 'server'), el('span', { className: 'lbl', textContent: s.name }));
+    b.dataset.sid = s.id;
+    return b;
+  };
   const caret = open => el('span', { className: 'tcaret', textContent: open ? '▾' : '▸' });
   $('#navTree').replaceChildren(...groupNames().flatMap(name => {
     const members = servers.filter(s => groupOf(s) === name && inEnv(s)).sort((a, b) => a.name.localeCompare(b.name));
-    const open = navOpenGroups.has(name);
+    const open = navGroupOpen(name);
     const caretEl = caret(open);
-    caretEl.onclick = e => { e.stopPropagation(); navOpenGroups[open ? 'delete' : 'add'](name); renderNavTree(); };
+    caretEl.onclick = e => { e.stopPropagation(); navFold(name); };
     const row = tintGroup(el('button', { className: 'navitem tgrp', title: `Open group ${name}`, onclick: () => openGroupInAll(name),
       oncontextmenu: e => { e.preventDefault(); navGroupMenu(name, members); } },
       caretEl, el('span', { className: 'lbl', textContent: name }), el('span', { className: 'count lbl', textContent: members.length })), name === UNGROUPED ? '' : name);
-    return [row, ...(open ? members.map(s => el('button', { className: 'navitem tsrv', title: `Click: connect in the background · Double click: open and focus (${s.host})`, onclick: e => { if (e.detail < 2) openInBackground(s); }, ondblclick: () => openServer(s), oncontextmenu: e => { e.preventDefault(); navServerMenu(s); } }, // double click: open (or just switch to it) and focus
-      avMark(s.id, 'server'), el('span', { className: 'lbl', textContent: s.name }))) : [])];
+    return [row, ...(open ? members.map(srvRow) : [])];
   }));
+  paintSelection();
   paintAvail();
 }
 // Right-click in the tree: a server or a group.
@@ -419,7 +448,7 @@ async function refreshNames(list) {
   refreshServers();
 }
 async function navGroupMenu(name, members, inTable = false) {
-  const open = navOpenGroups.has(name), closed = members.filter(s => !views.has(s.id));
+  const open = navGroupOpen(name), closed = members.filter(s => !views.has(s.id));
   const ids = idsOfGroup(name), gm = allMuted(ids);
   const inherit = members.filter(s => s.autoName && canEdit(s));
   const connectAll = async () => {
@@ -429,7 +458,7 @@ async function navGroupMenu(name, members, inTable = false) {
   ({
     open: () => openGroupInAll(name),
     mute: () => setMute(ids, !gm),
-    fold: () => { navOpenGroups[open ? 'delete' : 'add'](name); renderNavTree(); },
+    fold: () => navFold(name),
     connectAll,
     add: () => editServer({ group: name === UNGROUPED ? '' : name }),
     edit: () => editGroup(name),
@@ -450,7 +479,7 @@ async function navGroupMenu(name, members, inTable = false) {
     { id: 'delServers', label: `Delete all servers in ${name}…`, enabled: members.some(canEdit) },
   ])]?.();
 }
-$('#navCaret').onclick = e => { e.stopPropagation(); navOpen = !navOpen; renderNavTree(); };
+$('#navCaret').onclick = e => { e.stopPropagation(); navFold(''); };
 function setMode(mode) {
   homeMode = mode;
   const g = modeGroup();
@@ -660,6 +689,7 @@ const dSec = (title, ...items) => el('section', { className: 'dsec' }, el('h6', 
 let selSrv = null; // id of the selected server
 function paintSelection() {
   for (const tr of document.querySelectorAll('#serverRows tr.srow')) tr.classList.toggle('sel', tr.dataset.sid === selSrv);
+  for (const b of document.querySelectorAll('#navTree .tsrv')) b.classList.toggle('active', navMode() === 'list' && b.dataset.sid === selSrv);
 }
 async function paintSrvPanel() {
   const box = $('#srvPanel'), id = selSrv;
@@ -1680,9 +1710,9 @@ async function openSettings(focusKey = false) {
     : aiSettings.rdp.installed ? 'FreeRDP is installed (Homebrew).'
     : aiSettings.rdp.brew ? 'Choosing FreeRDP installs it with Homebrew in the background (a few minutes).'
     : 'FreeRDP needs Homebrew (brew.sh), then: brew install freerdp';
-  f.elements.navMode.value = navTreeOn() ? 'tree' : 'flat';
+  f.elements.navMode.value = navMode();
   f.elements.navBg.checked = navBgOn();
-  f.elements.navBg.disabled = !navTreeOn();
+  f.elements.navBg.disabled = navMode() !== 'tree';
   fillAppear(f.elements, appear);
   paintUpdUi();
   f.elements.aiProvider.replaceChildren(...Object.entries(aiSettings.providers)
