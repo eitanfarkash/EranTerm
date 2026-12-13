@@ -431,6 +431,9 @@ td.state .av { width: 10px; height: 10px; vertical-align: middle; }
 .dkh.healthy { color: var(--accent); border-color: var(--accent); }
 .dkh.unhealthy { color: var(--error); border-color: var(--error); }
 .dkh.starting { color: var(--warn); border-color: var(--warn); }
+/* wider than Metrics' numbers ("4814.5%", "326.4GiB · 86.7%"): min-width keeps the bars aligned and off the text */
+.dktable .pv { width: auto; min-width: 8ch; margin-right: 8px; }
+.dktable .pcell.mem .pv { min-width: 18ch; }
 .dkact { white-space: nowrap; }
 .dkact button + button { margin-left: 6px; }
 .invFilter { width: 220px; }
