@@ -975,6 +975,15 @@ function hsvToHex(h, s, v) {
   const f = n => { const k = (n + h / 60) % 6; return v - v * s * Math.max(0, Math.min(k, 4 - k, 1)); };
   return '#' + [f(5), f(3), f(1)].map(x => Math.round(x * 255).toString(16).padStart(2, '0')).join('');
 }
+// A random color no environment or group has: from the palette (its two grays aside), else any other hue.
+function freeColor() {
+  const used = new Set([...envs.list.map(e => e.color), ...Object.values(groupColors)].map(c => String(c || '').toLowerCase()));
+  const free = GROUP_PALETTE.filter(c => hexToHsv(c)[1] > 0.1 && !used.has(c));
+  if (free.length) return free[Math.floor(Math.random() * free.length)];
+  let c;
+  do c = hsvToHex(Math.random() * 360, 0.4 + Math.random() * 0.3, 0.85); while (used.has(c));
+  return c;
+}
 // initial: a group's/environment's current color ('' = none). onChange(hex | '') on every change.
 function colorPicker(initial, onChange, disabled = false) {
   let hex = HEX.test(initial || '') ? initial.toLowerCase() : '';
@@ -4571,7 +4580,7 @@ async function envFromYaml() {
     plan.skipped.length ? el('p', { className: 'hint yamlskip', textContent: `Skipped: ${plan.skipped.join(', ')}` }) : '',
   ].filter(Boolean) }))) return;
   try {
-    const id = await api.envs.yamlImport({ env: plan.env, userId: pickUser.value, servers: plan.nodes.map(n => ({ name: nameOf(n), host: hostOf(n), details: n.details })) });
+    const id = await api.envs.yamlImport({ env: plan.env, color: freeColor(), userId: pickUser.value, servers: plan.nodes.map(n => ({ name: nameOf(n), host: hostOf(n), details: n.details })) });
     await refreshServers();
     homeMode = 'all';
     setEnv(id); // show the new servers

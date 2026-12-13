@@ -795,9 +795,9 @@ ipcMain.handle('envs:yamlRead', async (_e, text) => {
   const plan = clusterPlan(await readYamlSrc(src), src);
   return { ...plan, exists: envData().envs.some(e => e.name.toLowerCase() === plan.env.toLowerCase()) };
 });
-// plan: { env, userId, servers: [{ name, host, details }] }; userId = the saved user they all log in with, '' = none. Everything is checked before anything is written.
+// plan: { env, color, userId, servers: [{ name, host, details }] }; color = of the environment and its group; userId = the saved user they all log in with, '' = none. Everything is checked before anything is written.
 ipcMain.handle('envs:yamlImport', (_e, plan) => {
-  const name = String(plan.env || '').trim().slice(0, 100), ed = envData(), userId = String(plan.userId || '');
+  const name = String(plan.env || '').trim().slice(0, 100), ed = envData(), userId = String(plan.userId || ''), color = /^#[0-9a-f]{6}$/i.test(plan.color || '') ? plan.color : '';
   if (!name) throw new Error('Environment name is required');
   if (['local', 'team'].includes(name.toLowerCase()) || ed.envs.some(e => e.name.toLowerCase() === name.toLowerCase())) throw new Error(`An environment named "${name}" already exists`);
   // The servers go into a group named as the environment. An empty one left from an earlier import is taken over.
@@ -812,10 +812,11 @@ ipcMain.handle('envs:yamlImport', (_e, plan) => {
   });
   if (!add.length) throw new Error('No servers to create.');
   const id = crypto.randomUUID();
-  ed.envs.push({ id, key: envKey(name, new Set(['local', 'team', ...ed.envs.map(e => e.key)])), name, color: '', description: '', vars: {} });
+  ed.envs.push({ id, key: envKey(name, new Set(['local', 'team', ...ed.envs.map(e => e.key)])), name, color, description: '', vars: {} });
   ed.groups[name] = id;
   writeJson('environments.json', ed);
   writeJson('groups.json', [...new Set([...groupList(), name])]);
+  if (color) writeJson('group_colors.json', { ...groupColors(), [name]: color });
   writeServers([...servers(), ...add.map(s => ({ ...s, env: id }))]);
   scheduleAvail();
   return id;
