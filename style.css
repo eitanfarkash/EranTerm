@@ -1510,6 +1510,46 @@ button.icon.star.on .ti { fill: currentColor; }
 /* Applications → Application - Servers: Applications › Environments › Groups › Servers */
 .apps-srvtab { display: flex; flex-direction: column; gap: 8px; }
 .apps-srvtab .dhead .search { width: 280px; }
+/* All Servers: the chosen fields (data-f, see srvFields in renderer.js) */
+#srvTable:not([data-f~="type"]) :is(.srow td, thead th):nth-child(3),
+#srvTable:not([data-f~="conn"]) :is(.srow td, thead th):nth-child(4),
+#srvTable:not([data-f~="tags"]) :is(.srow td, thead th):nth-child(5),
+#srvTable:not([data-f~="details"]) :is(.srow td, thead th):nth-child(6),
+#srvTable:not([data-f~="alerts"]) :is(.srow td, thead th):nth-child(7),
+#srvTable:not([data-f~="seen"]) :is(.srow td, thead th):nth-child(8),
+#srvTable:not(.tree):not([data-f~="state"]) :is(.srow td, thead th):nth-child(1),
+#srvTable:not(.tree):not([data-f~="actions"]) :is(.srow td, thead th):nth-child(9) { display: none; }
+#srvTable.tree[data-f~="type"] .srow td:nth-child(3),
+#srvTable.tree[data-f~="conn"] .srow td:nth-child(4),
+#srvTable.tree[data-f~="tags"] .srow td:nth-child(5),
+#srvTable.tree[data-f~="details"] .srow td:nth-child(6),
+#srvTable.tree[data-f~="seen"] .srow td:nth-child(8) { display: table-cell; }
+#srvTable.tree:not([data-f~="host"]) .sname .ip { display: none; }
+#srvTable.tree.cols thead { display: table-header-group; }
+#srvTable.tree.cols thead th { padding: 4px 6px; background: var(--panel); border-bottom: 0; }
+#srvTable.tree.cols thead th:first-child { font-size: 0; }
+/* Environments page: fills the window; each column scrolls on its own under its title */
+#envsView { flex: 1; min-height: 360px; display: flex; flex-direction: column; }
+#envsView > * { flex: none; }
+#envsView > p { margin-top: 0; }
+#envsView > .envlist { flex: 1; min-height: 0; }
+#envsView .envcols { height: 100%; min-height: 0; grid-template-rows: minmax(0, 1fr); }
+#envsView .envcols .col { display: flex; flex-direction: column; min-height: 0; padding-right: 0; }
+#envsView .envcols .hd { flex: none; padding-right: 16px; }
+#envsView .envcols .colbody { flex: 1; min-height: 0; overflow: auto; padding-right: 8px; scrollbar-width: thin; scrollbar-color: var(--line2) transparent; scrollbar-gutter: stable; }
+#envsView .envcols .it > .dot { margin-right: 0; }
+#envsView .srvit, #envsView .fldhd { display: grid; column-gap: 8px; align-items: center; }
+#envsView .fldhd { position: sticky; top: 0; z-index: 1; min-width: min-content; padding: 4px 8px; font-size: 11px; color: var(--muted); background: var(--panel); }
+#envsView .srvit { min-width: min-content; }
+#envsView .srvit > .fld, #envsView .fldhd > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#envsView .envcols .hd > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#envsView .envcols .hd > .ab { flex: none; }
+.fieldspop { inset: auto; margin: 0; padding: 10px 14px; min-width: 170px; border: 1px solid var(--line2); border-radius: 8px; background: var(--panel); color: var(--fg); box-shadow: 0 8px 24px #0006; }
+.fieldspop b { display: block; margin-bottom: 6px; font-size: 12px; }
+.fieldspop label { display: flex; align-items: center; gap: 6px; min-height: 26px; cursor: pointer; }
+.fieldspop .linkbtn { margin-top: 6px; }
+#envsView .envcols .gridwrap { overflow: visible; }
+#envsView .envcols .it .iacts { position: fixed; }
 .envcols.appcols { grid-template-columns: minmax(170px, 1fr) minmax(150px, .8fr) minmax(150px, .8fr) minmax(0, 1.6fr); }
 .appcols .it .iacts { position: static; margin-left: auto; background: var(--panel2); border-radius: 6px; } /* inline at the row's end, on hover */
 .appcols .it .iacts ~ .chev, .appcols .it:hover .chev, .appcols .it:hover .cnt { display: none; }
