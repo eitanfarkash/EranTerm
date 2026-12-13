@@ -45,6 +45,9 @@ contextBridge.exposeInMainWorld('api', {
     list: () => ipcRenderer.invoke('envs:list'), // { list: [{ id, key, name, color, shared, builtin, readOnly, vars }], groups: { name: envId } }
     save: env => ipcRenderer.invoke('envs:save', env), // returns the id
     delete: id => ipcRenderer.invoke('envs:delete', id),
+    yamlPick: () => ipcRenderer.invoke('envs:yamlPick'), // path, or '' when canceled
+    yamlRead: src => ipcRenderer.invoke('envs:yamlRead', src), // link or path -> { env, cluster, nodes, skipped, exists, username, savedUser }
+    yamlImport: plan => ipcRenderer.invoke('envs:yamlImport', plan), // returns the environment's id
   },
   account: {
     get: () => ipcRenderer.invoke('account:get'),

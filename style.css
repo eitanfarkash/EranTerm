@@ -520,6 +520,13 @@ td.state .av { width: 10px; height: 10px; vertical-align: middle; }
 #actDlg { width: 460px; }
 .actBody .actcmd { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; word-break: break-all; }
 .actBody input.num { width: 80px; }
+.yamlsrc { display: flex; gap: 8px; }
+.yamlsrc input, .yamlsrc select { flex: 1; min-width: 0; }
+.yamlsrc button { flex: none; }
+.yamlrows { max-height: 45vh; overflow: auto; margin: 10px 0; border: 1px solid var(--line); border-radius: 8px; }
+.yamlrows tr:last-child td { border-bottom: 0; }
+.yamlrows td:not(:last-child) { white-space: nowrap; }
+.yamlskip { color: var(--warn); }
 .cleanlist { display: flex; flex-direction: column; gap: 6px; }
 .cleanitem { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; color: var(--fg) !important; }
 .cleanitem > span.grow { display: flex; flex-direction: column; }

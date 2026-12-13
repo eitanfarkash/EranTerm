@@ -1077,7 +1077,7 @@ async function deleteGroupServers(name, members) {
   await refreshServers();
 }
 // Delete a group (Edit group dialog, All Servers row button and menu): keep its servers (ungrouped) or delete them too.
-async function deleteGroup(name) {
+async function deleteGroup(name, why = '') { // why: shown first, when something else asks for it
   const n = servers.filter(s => s.group === name).length;
   try {
     // Servers in the group: keep them (ungrouped) or delete them with it.
@@ -1085,7 +1085,7 @@ async function deleteGroup(name) {
     const opt = (value, text, checked) => el('label', { className: 'row' }, el('input', { type: 'radio', name: 'gdelMode', value, checked }), ' ' + text);
     const choice = n ? el('div', {}, opt('ungroup', `Keep the servers: move them to ${UNGROUPED}`, true), opt('delete', `Delete the ${members.length} server${members.length === 1 ? '' : 's'} too (saved password and host key included)`, false)) : null;
     if (!await ask({ title: `Delete group "${name}"?`, danger: true, ok: 'Delete group',
-      body: n ? [`The group has ${n} server${n === 1 ? '' : 's'}. What should happen to them?`, choice] : 'The group is empty.' })) return;
+      body: [why, ...(n ? [`The group has ${n} server${n === 1 ? '' : 's'}. What should happen to them?`, choice] : ['The group is empty.'])].filter(Boolean) })) return;
     const del = n && choice.querySelector('input:checked').value === 'delete';
     if (del) for (const s of members) { if (views.has(s.id)) await closeServer(s.id); await api.servers.delete(s.id); }
     await api.groups.delete(name);
@@ -1102,7 +1102,7 @@ $('#srvNewGroup').onclick = () => editGroup('', curEnv !== 'all' && curEnv !== '
 function renderEnvSel() {
   $('#envSel').replaceChildren(el('option', { value: 'all', textContent: '◎ All environments' }),
     ...envs.list.map(e => el('option', { value: e.id, textContent: `${envIcon(e)} ${e.name}` })),
-    el('option', { value: '+', textContent: '＋ New environment…' }));
+    el('option', { value: '+', textContent: '＋ New environment…' }), el('option', { value: 'yaml', textContent: '＋ From cluster YAML…' }));
   $('#envSel').value = curEnv;
   $('#envEditBtn').title = curEnv === 'all' ? 'Environment settings (Local)' : `Settings: ${envById(curEnv)?.name}`;
 }
@@ -1114,7 +1114,7 @@ function setEnv(id) {
   setMode(homeMode);
   paintReconnect(); // the button follows the environment filter
 }
-$('#envSel').onchange = () => { if ($('#envSel').value === '+') { $('#envSel').value = curEnv; editEnv(null); } else setEnv($('#envSel').value); };
+$('#envSel').onchange = () => { if ($('#envSel').value === '+') { $('#envSel').value = curEnv; editEnv(null); } else if ($('#envSel').value === 'yaml') { $('#envSel').value = curEnv; envFromYaml(); } else setEnv($('#envSel').value); };
 $('#envEditBtn').onclick = () => editEnv(curEnv === 'all' ? 'local' : curEnv);
 
 let envEditing = null; // the environment open in #envDlg
@@ -4539,6 +4539,45 @@ $('#envsList').addEventListener('mouseover', ev => {
 $('#envsQ').oninput = e => { envUi.q = e.target.value.trim().toLowerCase(); renderEnvPage(); };
 $('#envsSort').onchange = e => { envUi.sort = e.target.value; renderEnvPage(); };
 $('#envsNew').onclick = () => editEnv(null);
+$('#envsYaml').onclick = () => envFromYaml();
+// New environment from a cluster YAML: link or file -> which saved user logs in -> preview (the cluster name can be changed) -> create.
+async function envFromYaml() {
+  const enterOk = e => { if (e.key === 'Enter') { e.preventDefault(); $('#actDlg .actOk').click(); } }; // the form's first button is Cancel
+  const src = el('input', { className: 'mono', placeholder: 'https://…/vast100.yaml  or  /path/vast100.yaml', spellcheck: false, onkeydown: enterOk });
+  const pick = el('button', { type: 'button', textContent: 'Choose file…', onclick: async () => { const p = await api.envs.yamlPick(); if (p) src.value = p; } });
+  let plan = null;
+  while (!plan) { // a bad link or file: say why and ask again, keeping what was typed
+    if (!(await ask({ title: 'New environment from a cluster YAML', ok: 'Read file', body: ['Link to the file, or a file on this computer:', el('div', { className: 'yamlsrc' }, src, pick)] }))) return;
+    try { plan = await api.envs.yamlRead(src.value); } catch (e) { toast(cleanErr(e), true); }
+  }
+  if (plan.exists) return toast(`An environment named "${plan.env}" already exists`, true);
+  // Deleting an environment keeps its servers (in Local), so a second import finds the group still in use: clear it here.
+  const used = () => servers.some(s => s.group === plan.env);
+  if (used()) { await deleteGroup(plan.env, `The new servers go into a group named "${plan.env}", and it still has servers from before.`); if (used()) return; }
+  const pickUser = el('select', {}, el('option', { value: '', textContent: 'No, set the login later' }), ...users.map(x => el('option', { value: x.id, textContent: userText(x) })));
+  if (users.length && !(await ask({ title: 'Use an existing user?', ok: 'Continue', body: [`All the servers of ${plan.env} will log in with it:`, el('div', { className: 'yamlsrc' }, pickUser)] }))) return;
+  const cluster = el('input', { className: 'mono', value: plan.cluster, spellcheck: false, onkeydown: enterOk });
+  const nameOf = n => cluster.value.trim() + n.suffix;
+  const hostOf = n => n.host || cluster.value.replace(/[^a-z0-9.-]+/gi, '-').replace(/^[.-]+|[.-]+$/g, ''); // the cluster itself: its name
+  const rows = el('tbody');
+  const paint = () => rows.replaceChildren(...plan.nodes.map(n => el('tr', {}, el('td', {}, el('b', { textContent: nameOf(n) })), el('td', { className: 'mono', textContent: hostOf(n) }), el('td', { className: 'muted', textContent: n.details }))));
+  cluster.oninput = paint;
+  paint();
+  const u = users.find(x => x.id === pickUser.value);
+  if (!(await ask({ title: `Create environment ${plan.env}?`, ok: `Create ${plan.nodes.length} server${plan.nodes.length > 1 ? 's' : ''}`, body: [
+    el('label', { className: 'yamlname' }, 'Cluster name (start of every server name)', cluster),
+    el('div', { className: 'yamlrows' }, el('table', { className: 'grid' }, rows)),
+    el('p', { className: 'hint', textContent: u ? `Login: saved user "${u.label}"${u.hasPassword || u.keyPath ? '' : ' (it has no password or key yet)'}.` : 'Login: none yet. Set it in each server, or select them all and edit.' }),
+    plan.skipped.length ? el('p', { className: 'hint yamlskip', textContent: `Skipped: ${plan.skipped.join(', ')}` }) : '',
+  ].filter(Boolean) }))) return;
+  try {
+    const id = await api.envs.yamlImport({ env: plan.env, userId: pickUser.value, servers: plan.nodes.map(n => ({ name: nameOf(n), host: hostOf(n), details: n.details })) });
+    await refreshServers();
+    homeMode = 'all';
+    setEnv(id); // show the new servers
+    toast(`Created ${plan.env} with ${plan.nodes.length} servers`);
+  } catch (e) { toast(cleanErr(e), true); }
+}
 $('#envsNewGroup').onclick = () => editGroup('', envUi.selEnv && envUi.selEnv !== 'team' ? envUi.selEnv : '');
 
 // ================= footer: account (left) =================
