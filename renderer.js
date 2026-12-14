@@ -342,11 +342,25 @@ function groupNames() {
   return servers.some(s => !s.group && inEnv(s)) ? [...named, UNGROUPED] : named;
 }
 
-// Side menu "All Servers": a tree of groups -> servers (Settings → General can switch it back to one item). Folded by default.
-const navTreeOn = () => { try { return localStorage.getItem('navMode') !== 'flat'; } catch { return true; } };
+// Side menu "All Servers" (Settings → General): 'tree' = groups -> servers, folded by default, a click connects;
+// 'list' = the same tree, unfolded, a click selects and a double click connects; 'flat' = one item, no tree.
+const navMode = () => { try { const m = localStorage.getItem('navMode'); return ['flat', 'list'].includes(m) ? m : 'tree'; } catch { return 'tree'; } };
 const navBgOn = () => { try { return localStorage.getItem('navBg') !== 'off'; } catch { return true; } }; // tree: server click stays on this page
 let navOpen = false;
 const navOpenGroups = new Set();
+// 'list' starts unfolded, so it remembers what was folded (localStorage navShut; '' = the whole list).
+const navShut = new Set((() => { try { return JSON.parse(localStorage.getItem('navShut')) || []; } catch { return []; } })());
+const navIsOpen = () => (navMode() === 'list' ? !navShut.has('') : navOpen);
+const navGroupOpen = name => (navMode() === 'list' ? !navShut.has(name) : navOpenGroups.has(name));
+function navFold(name) { // a group, or '' for the whole tree
+  const flip = (set, k) => { if (!set.delete(k)) set.add(k); };
+  if (navMode() === 'list') {
+    flip(navShut, name);
+    try { localStorage.setItem('navShut', JSON.stringify([...navShut])); } catch { /* not remembered */ }
+  } else if (name) flip(navOpenGroups, name);
+  else navOpen = !navOpen;
+  renderNavTree();
+}
 // Tree click on a server: open its tab but stay on the page we are on (the tree keeps the focus).
 function openInBackground(s) {
   if (!navBgOn()) return openServer(s);
@@ -364,23 +378,38 @@ function openGroupInAll(name) {
   $('.content').scrollTop = 0;
 }
 function renderNavTree() {
-  const on = navTreeOn();
+  const mode = navMode(), on = mode !== 'flat', shown = on && navIsOpen();
   $('#navCaret').hidden = !on;
-  $('#navCaret').textContent = navOpen ? '▾' : '▸';
-  $('#navTree').hidden = !on || !navOpen;
-  if (!on || !navOpen) return $('#navTree').replaceChildren();
+  $('#navCaret').textContent = shown ? '▾' : '▸';
+  $('#navTree').hidden = !shown;
+  if (!shown) return $('#navTree').replaceChildren();
+  const srvRow = s => {
+    const acts = mode === 'list' ? {
+      title: `Click: select · Double click: connect (${s.host})`,
+      onclick: () => { selSrv = s.id; paintSrvPanel(); },
+      onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); openServer(s); } },
+    } : {
+      title: `Click: connect in the background · Double click: open and focus (${s.host})`,
+      onclick: e => { if (e.detail < 2) openInBackground(s); },
+    };
+    const b = el('button', { className: 'navitem tsrv', ...acts, ondblclick: () => openServer(s), // open (or just switch to it) and focus
+      oncontextmenu: e => { e.preventDefault(); navServerMenu(s); } },
+      avMark(s.id, 'server'), el('span', { className: 'lbl', textContent: s.name }));
+    b.dataset.sid = s.id;
+    return b;
+  };
   const caret = open => el('span', { className: 'tcaret', textContent: open ? '▾' : '▸' });
   $('#navTree').replaceChildren(...groupNames().flatMap(name => {
     const members = servers.filter(s => groupOf(s) === name && inEnv(s)).sort((a, b) => a.name.localeCompare(b.name));
-    const open = navOpenGroups.has(name);
+    const open = navGroupOpen(name);
     const caretEl = caret(open);
-    caretEl.onclick = e => { e.stopPropagation(); navOpenGroups[open ? 'delete' : 'add'](name); renderNavTree(); };
+    caretEl.onclick = e => { e.stopPropagation(); navFold(name); };
     const row = tintGroup(el('button', { className: 'navitem tgrp', title: `Open group ${name}`, onclick: () => openGroupInAll(name),
       oncontextmenu: e => { e.preventDefault(); navGroupMenu(name, members); } },
       caretEl, el('span', { className: 'lbl', textContent: name }), el('span', { className: 'count lbl', textContent: members.length })), name === UNGROUPED ? '' : name);
-    return [row, ...(open ? members.map(s => el('button', { className: 'navitem tsrv', title: `Click: connect in the background · Double click: open and focus (${s.host})`, onclick: e => { if (e.detail < 2) openInBackground(s); }, ondblclick: () => openServer(s), oncontextmenu: e => { e.preventDefault(); navServerMenu(s); } }, // double click: open (or just switch to it) and focus
-      avMark(s.id, 'server'), el('span', { className: 'lbl', textContent: s.name }))) : [])];
+    return [row, ...(open ? members.map(srvRow) : [])];
   }));
+  paintSelection();
   paintAvail();
 }
 // Right-click in the tree: a server or a group.
@@ -419,7 +448,7 @@ async function refreshNames(list) {
   refreshServers();
 }
 async function navGroupMenu(name, members, inTable = false) {
-  const open = navOpenGroups.has(name), closed = members.filter(s => !views.has(s.id));
+  const open = navGroupOpen(name), closed = members.filter(s => !views.has(s.id));
   const ids = idsOfGroup(name), gm = allMuted(ids);
   const inherit = members.filter(s => s.autoName && canEdit(s));
   const connectAll = async () => {
@@ -429,7 +458,7 @@ async function navGroupMenu(name, members, inTable = false) {
   ({
     open: () => openGroupInAll(name),
     mute: () => setMute(ids, !gm),
-    fold: () => { navOpenGroups[open ? 'delete' : 'add'](name); renderNavTree(); },
+    fold: () => navFold(name),
     connectAll,
     add: () => editServer({ group: name === UNGROUPED ? '' : name }),
     edit: () => editGroup(name),
@@ -450,7 +479,7 @@ async function navGroupMenu(name, members, inTable = false) {
     { id: 'delServers', label: `Delete all servers in ${name}…`, enabled: members.some(canEdit) },
   ])]?.();
 }
-$('#navCaret').onclick = e => { e.stopPropagation(); navOpen = !navOpen; renderNavTree(); };
+$('#navCaret').onclick = e => { e.stopPropagation(); navFold(''); };
 function setMode(mode) {
   homeMode = mode;
   const g = modeGroup();
@@ -660,6 +689,7 @@ const dSec = (title, ...items) => el('section', { className: 'dsec' }, el('h6', 
 let selSrv = null; // id of the selected server
 function paintSelection() {
   for (const tr of document.querySelectorAll('#serverRows tr.srow')) tr.classList.toggle('sel', tr.dataset.sid === selSrv);
+  for (const b of document.querySelectorAll('#navTree .tsrv')) b.classList.toggle('active', navMode() === 'list' && b.dataset.sid === selSrv);
 }
 async function paintSrvPanel() {
   const box = $('#srvPanel'), id = selSrv;
@@ -1680,9 +1710,9 @@ async function openSettings(focusKey = false) {
     : aiSettings.rdp.installed ? 'FreeRDP is installed (Homebrew).'
     : aiSettings.rdp.brew ? 'Choosing FreeRDP installs it with Homebrew in the background (a few minutes).'
     : 'FreeRDP needs Homebrew (brew.sh), then: brew install freerdp';
-  f.elements.navMode.value = navTreeOn() ? 'tree' : 'flat';
+  f.elements.navMode.value = navMode();
   f.elements.navBg.checked = navBgOn();
-  f.elements.navBg.disabled = !navTreeOn();
+  f.elements.navBg.disabled = navMode() !== 'tree';
   fillAppear(f.elements, appear);
   paintUpdUi();
   f.elements.aiProvider.replaceChildren(...Object.entries(aiSettings.providers)
@@ -2204,6 +2234,7 @@ function makeTerm(host, connId, cwd, serverId, opts = {}) {
   function track(d) {
     if (d === '\r') {
       const cmd = sug.line.trim();
+      if (!scr.on) scr.armed = sug.lost ? screenCmd(cursorLine(), true) : screenCmd(cmd); // a screen that never starts is disarmed by the next Enter
       if (cmd && !sug.lost) {
         if (sug.echoed) pushHist(serverId, cmd);
         else { // Enter beat the echo (paste + Enter, slow link): look at that screen row once it's drawn
@@ -2220,7 +2251,31 @@ function makeTerm(host, connId, cwd, serverId, opts = {}) {
     else { sug.lost = true; return hide(); }                                  // arrows, Tab, other control keys
     setTimeout(refresh); // in case the echo was already drawn before we updated the line
   }
+  // Option (Alt) word editing, as in macOS text fields. xterm.js 6 sends Option+←/→ as ESC[1;3D/C, which shells don't bind
+  // (and ESC b/f fails in vi mode, e.g. zsh with EDITOR=vim), and Option+Backspace as ESC DEL, which plain sh ignores.
+  // So Option+Backspace sends Ctrl-W (every shell and the tty itself), and Option+←/→ count the columns to the word
+  // boundary on the screen and send that many plain ←/→, which work wherever arrows do.
+  function wordKeys(key) {
+    if (key === 'Backspace') return '\x17';
+    const b = term.buffer.active, dir = key === 'ArrowLeft' ? -1 : 1;
+    let top = b.baseY + b.cursorY, bottom = top;
+    while (top > 0 && b.getLine(top)?.isWrapped) top--;               // a long command wraps over several rows
+    while (b.getLine(bottom + 1)?.isWrapped) bottom++;
+    const cells = [];
+    for (let y = top; y <= bottom; y++) {
+      const line = b.getLine(y);
+      for (let x = 0; x < term.cols; x++) { const c = line?.getCell(x); cells.push(!c ? ' ' : c.getWidth() === 0 ? '' : c.getChars() || ' '); }
+    }
+    const n = wordSteps(cells, (b.baseY + b.cursorY - top) * term.cols + b.cursorX, dir);
+    const arrow = '\x1b' + (term.modes.applicationCursorKeysMode ? 'O' : '[') + (dir < 0 ? 'D' : 'C');
+    return arrow.repeat(n);
+  }
   term.attachCustomKeyEventHandler(e => {
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && ['Backspace', 'ArrowLeft', 'ArrowRight'].includes(e.key)
+        && (e.key === 'Backspace' || term.buffer.active.type === 'normal')) { // full-screen apps (vim, less) keep xterm's own keys
+      if (e.type === 'keydown') { e.preventDefault(); const d = wordKeys(e.key); if (d) term.input(d); } // via onData: tracking and Broadcast see it
+      return false;
+    }
     if (sug.box.hidden || e.type !== 'keydown') return true;
     if (e.key === 'Tab') { e.preventDefault(); accept(); return false; }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -2234,6 +2289,21 @@ function makeTerm(host, connId, cwd, serverId, opts = {}) {
   // With no scrollback (alternate screen) xterm turns the wheel into ↑/↓ keys. Under tmux/screen those reach the pane's
   // busy program, which echoes ^[[A^[[B (tmux/screen always set app-cursor mode, so that can't tell them from vim).
   // So the wheel only scrolls our own scrollback or goes to apps that asked for mouse reporting (tmux "mouse on", vim mouse=a).
+  // GNU screen keeps its scrollback to itself on the alternate screen, so neither the wheel nor the scrollbar can reach it.
+  // Started from this terminal, we ignore its switch to the alternate screen (what "termcapinfo xterm* ti@:te@" in
+  // ~/.screenrc does): screen then draws on the normal screen, and lines it scrolls off land in our scrollback.
+  const scr = { armed: false, on: false }; // armed: Enter ran a screen command; on: screen is drawing (until it exits/detaches)
+  const altOnly = ps => ps.length > 0 && ps.every(p => p === 47 || p === 1047 || p === 1049);
+  term.parser.registerCsiHandler({ prefix: '?', final: 'h' }, ps => {
+    if (!scr.armed || !altOnly(ps)) return false;
+    scr.armed = false; scr.on = true;
+    return true; // swallowed: stay on the normal screen
+  });
+  term.parser.registerCsiHandler({ prefix: '?', final: 'l' }, ps => {
+    if (!scr.on || !altOnly(ps)) return false;
+    scr.on = false;
+    return true;
+  });
   term.attachCustomWheelEventHandler(() => term.modes.mouseTrackingMode !== 'none' || term.buffer.active.type === 'normal');
   term.onWriteParsed(() => { if (sug.line) refresh(); }); // re-check after the shell echoes
   term.onScroll(hide);
@@ -2987,6 +3057,7 @@ async function openServer(s) {
     if (name === 'stats') loadStats(); // measure every time the tab is opened
     if (name === 'inv') v.invOpen?.(); // loads the current section the first time
     if (name === 'sapps') v.paintApps?.();
+    if (name === 'docker') loadDocker(); // list every time the tab is opened
   }
   root.querySelectorAll('.srvbody > .side .navitem[data-panel]').forEach(b => (b.onclick = () => pickPanel(b.dataset.panel)));
   root.querySelectorAll('.lsplit').forEach(b => (b.onclick = () => { v.lsplit = v.lsplit === b.dataset.split ? null : b.dataset.split; pickPanel('logs'); }));
@@ -4209,6 +4280,96 @@ async function openServer(s) {
   };
 
   // ---- lifecycle ----
+  // ---- Docker tab (feature 'docker'): containers, running first; CPU / memory from docker stats; Logs / Shell open a terminal ----
+  q('.navitem[data-panel="docker"]').hidden = !featureOn('docker') || !!s.local;
+  const dk = { list: [], stats: {}, sudo: false, busy: false, statsBusy: false, err: '', timer: null, restarting: new Set() };
+  async function loadDocker() {
+    if (!v.connId || dk.busy) return;
+    dk.busy = true;
+    q('.dkReload').disabled = true;
+    q('.dkTime').textContent = 'listing…';
+    try {
+      const r = await api.docker.list(v.connId);
+      Object.assign(dk, { list: r.containers, sudo: r.sudo, err: '', statsBusy: r.containers.some(c => c.state === 'running') });
+      paintDocker();
+      q('.dkTime').textContent = 'listed ' + new Date().toLocaleTimeString();
+      if (dk.statsBusy) { // docker stats takes ~2 s: the list shows first, the numbers follow
+        dk.stats = await api.docker.stats(v.connId, dk.sudo).catch(() => dk.stats);
+        dk.statsBusy = false;
+        paintDocker();
+      }
+    } catch (err) {
+      Object.assign(dk, { list: [], stats: {}, err: cleanErr(err), statsBusy: false });
+      q('.dkTime').textContent = '';
+      paintDocker();
+    } finally {
+      dk.busy = false;
+      q('.dkReload').disabled = false;
+    }
+  }
+  function paintDocker() {
+    const f = q('.dkFilter').value.trim().toLowerCase(), all = q('.dkAll').checked;
+    const running = dk.list.filter(c => c.state === 'running').length;
+    const rows = dk.list.filter(c => (all || c.state === 'running') && (!f || [c.name, c.image, c.status, c.ports].some(x => x.toLowerCase().includes(f))));
+    q('.dksum').textContent = dk.err || !dk.list.length ? '' : `${running} running · ${dk.list.length - running} stopped${dk.sudo ? ' · listed with sudo' : ''}`;
+    q('.dkmsg').textContent = dk.err || (!dk.list.length ? (dk.busy ? '' : 'No containers on this server.')
+      : !rows.length ? (f ? 'No container matches the filter.' : 'No running containers. Tick Show stopped to see the others.') : '');
+    q('.dkmsg').classList.toggle('dkerr', !!dk.err);
+    q('.dktable').hidden = !rows.length;
+    const num = (v, txt) => [el('span', { className: 'mono pv' + (v >= 80 ? ' hotv' : ''), textContent: txt }), bar(v)];
+    q('.dkRows').replaceChildren(...rows.map(c => {
+      const st = dk.stats[c.name], run = c.state === 'running';
+      const none = el('span', { className: 'muted', textContent: run && dk.statsBusy ? '…' : '—' });
+      return el('tr', { className: run ? '' : 'dkoff', title: [`ID ${c.id}`, `Image ${c.image}`, c.command && `Command ${c.command}`, c.created && `Created ${c.created}`, c.portsFull && `Ports ${c.portsFull}`].filter(Boolean).join('\n') },
+        el('td', { className: 'pname' }, el('span', { className: 'dkdot ' + c.state, title: c.state }), el('b', { textContent: c.name }), el('span', { className: 'muted puser', textContent: c.image })),
+        el('td', {}, c.status.replace(/\s*\((?:healthy|unhealthy|health: starting)\)/, ''), c.health ? el('span', { className: 'badge dkh ' + c.health, textContent: c.health }) : null),
+        el('td', { className: 'mono dkports', textContent: c.ports || '—' }),
+        el('td', { className: 'pcell' }, ...(run && st?.cpu != null ? num(st.cpu, st.cpu.toFixed(1) + '%') : [none])),
+        el('td', { className: 'pcell mem', title: st?.usage || '' }, ...(run && st?.mem != null ? num(st.mem, `${st.usage.split(' / ')[0]} · ${st.mem.toFixed(1)}%`) : [none.cloneNode(true)])),
+        el('td', { className: 'r dkact' },
+          iconBtn('≡ Logs', `Follow ${c.name}'s logs in a new terminal session`, () => dockTerm('logs', c), 'sm'),
+          run ? iconBtn('›_ Shell', `Open a shell inside ${c.name} in a new terminal session`, () => dockTerm('shell', c), 'sm') : null,
+          Object.assign(iconBtn(dk.restarting.has(c.name) ? 'Restarting…' : '⟳ Restart', run ? `Restart ${c.name}` : `Start ${c.name} (docker restart)`, () => dockRestart(c), 'sm'), { disabled: dk.restarting.has(c.name) })));
+    }));
+  }
+  async function dockRestart(c) {
+    const run = c.state === 'running';
+    const okd = await ask({
+      title: `Are you sure you want to ${run ? 'restart' : 'start'} ${c.name}?`, ok: run ? 'Yes, restart' : 'Yes, start', danger: run,
+      body: [el('p', { className: 'hint', textContent: run
+        ? `Stops ${c.name} (${c.image}) and starts it again. Whatever it serves is down for a few seconds.`
+        : `${c.name} is ${c.state}: restarting starts it.` })],
+    });
+    if (!okd) return;
+    dk.restarting.add(c.name);
+    paintDocker();
+    try {
+      await api.docker.action(v.connId, 'restart', c.name, dk.sudo);
+      toast(`Restarted ${c.name}`);
+    } catch (err) { toast(`Restart ${c.name}: ${cleanErr(err)}`, true); }
+    finally { dk.restarting.delete(c.name); }
+    loadDocker();
+  }
+  async function dockTerm(kind, c) {
+    let cmd;
+    try { cmd = termCmd(kind, c.name, dk.sudo); } catch (e) { return toast(cleanErr(e), true); }
+    const sess = newSession(); // before pickPanel, so it doesn't open an empty session of its own
+    if (!sess) return;
+    sess.title = `🐳 ${c.name}${kind === 'logs' ? ' · logs' : ''}`;
+    sess.tabEl.querySelector('.ttitle').textContent = sess.title;
+    pickPanel('term');
+    await sess.t.run(cmd + '\r');
+    sess.t.term.focus();
+  }
+  q('.dkReload').onclick = loadDocker;
+  q('.dkFilter').oninput = paintDocker;
+  q('.dkAll').onchange = paintDocker;
+  q('.dkAuto').onchange = () => {
+    clearInterval(dk.timer);
+    const ms = Number(q('.dkAuto').value);
+    dk.timer = ms ? setInterval(() => { if (v.panel === 'docker' && !root.hidden) loadDocker(); }, ms) : null;
+  };
+
   v.onShow = () => { requestAnimationFrame(syncHist); if (v.panel === 'term') active?.t.term.focus(); };
   v.disconnected = msg => {
     v.connId = null;
@@ -4223,6 +4384,7 @@ async function openServer(s) {
     alertState.delete(s.id);
     clearInterval(statsTimer);
     clearInterval(invTimer);
+    clearInterval(dk.timer);
     stopTail();
     sideTerm?.dispose();
     for (const x of [...sessions]) closeSession(x);
@@ -4560,6 +4722,7 @@ paintAcct();
 // Add a feature: put it here and tag its element data-feature="<id>"; off = hidden. Default is `on`.
 const FEATURES = [
   { id: 'envs', label: 'Environments page', desc: 'Side menu → Environments: manage environments, groups and servers.', on: true },
+  { id: 'docker', label: 'Docker', desc: 'Server page → Docker: the server\'s containers, their CPU / memory, logs and a shell.', on: true },
   { id: 'apps', label: 'Applications', desc: 'Define applications, bind to servers, health checks, app logs & alerts', on: false },
 ];
 const flagState = () => { try { return JSON.parse(localStorage.getItem('featureFlags')) || {}; } catch { return {}; } };
@@ -4579,6 +4742,7 @@ function applyFeatures() {
   if (!featureOn('apps') && homeMode === 'apps') setMode('all');
   api.apps?.setEnabled(featureOn('apps'));
   for (const v of views.values()) { const b = v.root.querySelector('.navitem[data-panel="sapps"]'); if (b) b.hidden = !featureOn('apps') || !!v.server.local; }
+  for (const v of views.values()) { const b = v.root.querySelector('.navitem[data-panel="docker"]'); if (b) b.hidden = !featureOn('docker') || !!v.server.local; }
 }
 function renderFlags() {
   $('#flagsList').replaceChildren(...FEATURES.map(f => {
