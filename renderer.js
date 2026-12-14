@@ -145,14 +145,16 @@ let deploys; // home Deployments panel, built on first visit
 let apps; // home Applications panel, built on first visit
 
 let shownId = 'home';
-function show(id) {
+function show(id, keep = false) { // keep: going back to the page we were on, so its collapsed tab group stays collapsed
   shownId = id;
+  if (!keep) unfoldTabGroup(id);
   $('#home').hidden = id !== 'home';
   $('#homeTab').classList.toggle('active', id === 'home');
   for (const [sid, v] of views) {
     v.root.hidden = sid !== id;
     v.tabEl.classList.toggle('active', sid === id);
   }
+  paintTabGroups();
   if (id === 'home') refreshServers();
   else views.get(id)?.onShow();
 }
@@ -192,7 +194,7 @@ let topNav = false; // tab shortcuts last moved the server tabs: stay on them ev
 function goTab(step, n) {
   const v = views.get(shownId);
   const inTerm = !topNav && v?.sess && document.activeElement?.closest('.panel.term') && v.sess.list().length > 0;
-  const items = inTerm ? v.sess.list() : [...document.querySelectorAll('#tabs > .tab')];
+  const items = inTerm ? v.sess.list() : [...document.querySelectorAll('#tabs > .tab')].filter(t => !t.hidden || (!n && t.classList.contains('active'))); // tabs in a collapsed group are skipped
   const at = inTerm ? items.indexOf(v.sess.cur()) : items.findIndex(t => t.classList.contains('active'));
   const to = n ? Math.min(n, items.length) - 1 : (at + step + items.length) % items.length;
   if (!items[to] || to === at) return;
@@ -258,8 +260,194 @@ function dragReorder(box, sel, done) {
   });
   box.addEventListener('dragend', () => { if (!drag) return; drag.classList.remove('dragging'); drag = null; done?.(); });
 }
-// Server tabs (Home stays first).
-dragReorder($('#tabs'), '.tab[data-sid]', () => saveTabs());
+
+// ---- tab groups (as in Chrome): a colored chip in front of its tabs; a click collapses them into the chip ----
+// list: [{ id, name, color, folded }], of: { <server id>: <group id> }. Kept with the open tabs; a group lives while it has tabs.
+let tabGroups = { list: [], of: {} };
+try { const g = JSON.parse(localStorage.getItem('tabGroups')); if (Array.isArray(g?.list) && g.of) tabGroups = { list: g.list, of: g.of }; } catch { /* no groups */ }
+const saveTabGroups = () => { try { localStorage.setItem('tabGroups', JSON.stringify(tabGroups)); } catch { /* not remembered */ } };
+const tabGroupOf = sid => tabGroups.list.find(g => g.id === tabGroups.of[sid]);
+const tabGroupIds = g => tabIds().filter(sid => tabGroups.of[sid] === g.id);
+const tabChips = new Map(); // group id -> chip element
+// Puts every group's chip and tabs next to each other (moves only what is out of place) and repaints.
+function layoutTabGroups() {
+  for (const [id, chip] of tabChips) if (!tabGroups.list.some(g => g.id === id)) { chip.remove(); tabChips.delete(id); }
+  for (const g of tabGroups.list) {
+    const tabs = tabGroupIds(g).map(sid => views.get(sid).tabEl);
+    let chip = tabChips.get(g.id);
+    if (!tabs.length) { chip?.remove(); continue; }
+    if (!chip) {
+      chip = el('button', { className: 'tgchip', draggable: true, onclick: () => foldTabGroup(g, !g.folded) }, el('span', { className: 'tgname' }), el('span', { className: 'tgcount' }));
+      chip.dataset.tg = g.id;
+      chip.oncontextmenu = e => { e.preventDefault(); tabGroupMenu(g); };
+      tabChips.set(g.id, chip);
+    }
+    if (chip.nextElementSibling !== tabs[0]) tabs[0].before(chip);
+    let prev = chip;
+    for (const t of tabs) { if (prev.nextElementSibling !== t) prev.after(t); prev = t; }
+  }
+  paintTabGroups();
+}
+function paintTabGroups() {
+  for (const [sid, v] of views) {
+    const g = tabGroupOf(sid);
+    v.tabEl.hidden = !!g?.folded;
+    v.tabEl.classList.toggle('tg', !!g);
+    if (g) v.tabEl.style.setProperty('--tg', g.color);
+  }
+  for (const g of tabGroups.list) {
+    const chip = tabChips.get(g.id), vs = tabGroupIds(g).map(sid => views.get(sid));
+    if (!chip) continue;
+    const bad = vs.filter(v => v.failed).length, rec = vs.some(v => v.tabEl.classList.contains('rec'));
+    chip.style.setProperty('--tg', g.color);
+    chip.querySelector('.tgname').textContent = (g.folded && rec ? '⏺ ' : '') + g.name;
+    chip.querySelector('.tgcount').textContent = g.folded ? vs.length : '';
+    chip.classList.toggle('folded', !!g.folded);
+    chip.classList.toggle('active', !!g.folded && tabGroups.of[shownId] === g.id); // the page on screen is inside
+    chip.classList.toggle('bad', !!g.folded && bad > 0);
+    chip.setAttribute('aria-expanded', String(!g.folded));
+    chip.title = `${g.name}: ${vs.length} tab${vs.length === 1 ? '' : 's'}${bad ? `, ${bad} not connected` : ''}\nClick to ${g.folded ? 'expand' : 'collapse'}, right-click for more` + (g.folded ? '\n\n' + vs.map(v => v.server.name).join('\n') : '');
+  }
+}
+function foldTabGroup(g, on) { g.folded = on; saveTabGroups(); paintTabGroups(); }
+function unfoldTabGroup(sid) { const g = tabGroupOf(sid); if (g?.folded) foldTabGroup(g, false); }
+// Groups left without open tabs are gone, and so is the membership of closed tabs.
+function pruneTabGroups() {
+  const open = new Set(tabIds());
+  for (const sid of Object.keys(tabGroups.of)) if (!open.has(sid)) delete tabGroups.of[sid];
+  const used = new Set(Object.values(tabGroups.of));
+  tabGroups.list = tabGroups.list.filter(g => used.has(g.id));
+  layoutTabGroups();
+  saveTabGroups();
+}
+function setTabGroup(ids, g) { // g: a group, or null to take the tabs out
+  for (const sid of [...ids].reverse()) { // last first: tabs taken out together keep their order
+    const old = tabGroupOf(sid), tab = views.get(sid)?.tabEl;
+    if (g) tabGroups.of[sid] = g.id; else delete tabGroups.of[sid];
+    if (old && old !== g && tab) { const rest = tabGroupIds(old); if (rest.length) views.get(rest.at(-1)).tabEl.after(tab); } // out of the old group's row, right behind it
+  }
+  pruneTabGroups();
+  saveTabs();
+}
+// A random palette color no other tab group has (the two grays aside); all taken: any of them.
+function tabGroupColor() {
+  const all = GROUP_PALETTE.filter(c => hexToHsv(c)[1] > 0.1), free = all.filter(c => !tabGroups.list.some(g => g.color === c));
+  const from = free.length ? free : all;
+  return from[Math.floor(Math.random() * from.length)];
+}
+// New group: name, color and which servers are in it; the ones without a tab get connected. list: the servers to choose from.
+async function newTabGroup({ name = '', color = '', list, ticked }) {
+  const g = { id: crypto.randomUUID(), name, color: color || tabGroupColor(), folded: true };
+  const okBtn = $('#actDlg .actOk');
+  const nameEl = el('input', { value: name, placeholder: 'Group name', maxLength: 40, spellcheck: false,
+    onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); okBtn.click(); } } }); // Enter would press Cancel, the form's first button
+  const boxes = list.map(s => ({ s, box: el('input', { type: 'checkbox', checked: ticked(s), onchange: () => sync() }) }));
+  const picked = () => boxes.filter(b => b.box.checked).map(b => b.s);
+  const sync = () => {
+    const n = picked(), closed = n.filter(s => !views.has(s.id)).length;
+    okBtn.disabled = !n.length;
+    okBtn.textContent = closed ? `Create and connect ${closed}` : 'Create group';
+  };
+  const pick = (label, f) => el('button', { type: 'button', className: 'linkbtn', textContent: label, onclick: () => { for (const b of boxes) b.box.checked = f(b.s); sync(); } });
+  const anyClosed = list.some(s => !views.has(s.id)), anyOpen = list.some(s => views.has(s.id));
+  const done = ask({ title: 'New tab group', ok: 'Create group', body: [
+    el('div', { className: 'tgform' }, nameEl, colorPicker(g.color, c => { if (c) g.color = c; })),
+    el('div', { className: 'tgpick' }, pick('All', () => true), pick('None', () => false), ...(anyClosed && anyOpen ? [pick('Only open tabs', s => views.has(s.id))] : [])),
+    el('div', { className: 'tglist' }, ...boxes.map(({ s, box }) => {
+      const old = tabGroupOf(s.id);
+      return el('label', {}, box, el('span', { textContent: s.name }), el('small', { textContent: !views.has(s.id) ? 'not open' : old ? `now in ${old.name}` : 'open' }));
+    })) ] });
+  sync();
+  nameEl.select(); nameEl.focus();
+  if (!(await done)) return;
+  const chosen = picked();
+  if (!chosen.length) return;
+  g.name = nameEl.value.trim() || 'Group';
+  const cur = shownId;
+  for (const s of chosen) if (!views.has(s.id)) openServer(s); // adds the tab synchronously, then connects
+  show(cur, true);
+  tabGroups.list.push(g);
+  setTabGroup(chosen.map(s => s.id), g);
+}
+const newTabGroupFromTabs = sid => newTabGroup({ list: tabIds().map(id => servers.find(s => s.id === id) || views.get(id).server), ticked: s => (sid ? s.id === sid : !tabGroupOf(s.id)) });
+const serversOfEnv = e => servers.filter(s => envOfServer(s) === e.id).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+const newTabGroupFromEnv = e => newTabGroup({ name: e.name, color: e.color, list: serversOfEnv(e), ticked: () => true });
+async function editTabGroup(g) {
+  let color = g.color;
+  const nameEl = el('input', { value: g.name, maxLength: 40, spellcheck: false, onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); $('#actDlg .actOk').click(); } } });
+  const done = ask({ title: 'Edit tab group', ok: 'Save', body: el('div', { className: 'tgform' }, nameEl, colorPicker(color, c => { if (c) color = c; })) });
+  nameEl.select(); nameEl.focus();
+  if (!(await done)) return;
+  g.name = nameEl.value.trim() || g.name;
+  g.color = color;
+  saveTabGroups(); paintTabGroups();
+}
+async function tabGroupMenu(g) {
+  const ids = tabGroupIds(g), bad = ids.filter(sid => views.get(sid).failed);
+  ({
+    fold: () => foldTabGroup(g, !g.folded),
+    edit: () => editTabGroup(g),
+    reconnect: () => bad.forEach(reconnect),
+    ungroup: () => setTabGroup(ids, null),
+    close: () => closeTabs(ids),
+  })[await api.menu([
+    { id: 'fold', label: g.folded ? 'Expand' : 'Collapse' },
+    { id: 'edit', label: 'Edit name and color…' },
+    { sep: true },
+    { id: 'reconnect', label: `Reconnect failed${bad.length ? ` (${bad.length})` : ''}`, enabled: !!bad.length },
+    { sep: true },
+    { id: 'ungroup', label: 'Ungroup (keep the tabs)' },
+    { id: 'close', label: `Close group (${ids.length} tab${ids.length === 1 ? '' : 's'})` },
+  ])]?.();
+}
+$('#groupTab').onclick = async () => {
+  const list = featureOn('envs') ? envs.list.filter(e => serversOfEnv(e).length) : [];
+  const pick = await api.menu([
+    { id: 'tabs', label: 'New tab group from open tabs…', enabled: tabIds().length > 0 },
+    ...(list.length ? [{ sep: true }, { id: 'h', label: 'New tab group from environment:', enabled: false }] : []),
+    ...list.map(e => ({ id: 'env:' + e.id, label: `${envIcon(e)} ${e.name} (${serversOfEnv(e).length})` })),
+  ]);
+  if (pick === 'tabs') newTabGroupFromTabs();
+  else if (pick?.startsWith('env:')) newTabGroupFromEnv(envById(pick.slice(4)));
+};
+// Drag a tab (Home stays first): next to a grouped tab it joins that group, elsewhere it leaves its own. Drag a chip: the whole group moves.
+{
+  const box = $('#tabs');
+  let drag = null, to; // to: group id the dragged tab lands in ('' = none, undefined = not moved)
+  box.addEventListener('dragstart', e => {
+    drag = e.target.closest?.('.tab[data-sid], .tgchip');
+    to = undefined;
+    if (!drag) return;
+    e.dataTransfer.effectAllowed = 'move';
+    drag.classList.add('dragging');
+  });
+  box.addEventListener('dragover', e => {
+    const over = drag && e.target.closest?.('.tab[data-sid], .tgchip, #treeTab, #groupTab');
+    if (!over || over === drag) return;
+    e.preventDefault();
+    const r = over.getBoundingClientRect(), left = e.clientX < r.left + r.width / 2;
+    const gid = over.dataset.tg || tabGroups.of[over.dataset.sid] || '';
+    const group = g => [tabChips.get(g), ...tabGroupIds({ id: g }).map(sid => views.get(sid).tabEl)];
+    if (drag.dataset.tg) {
+      if (gid === drag.dataset.tg) return;
+      const mine = group(drag.dataset.tg), unit = gid ? group(gid) : [over];
+      if (over.id) $('#treeTab').before(...mine); else if (left) unit[0].before(...mine); else unit.at(-1).after(...mine);
+    } else if (over.id) { $('#treeTab').before(drag); to = ''; }
+    else { // in front of a chip = before the group; behind it = its first tab
+      over[left ? 'before' : 'after'](drag);
+      to = over.dataset.tg && left ? '' : gid;
+    }
+  });
+  box.addEventListener('dragend', () => {
+    if (!drag) return;
+    const sid = drag.dataset.sid;
+    drag.classList.remove('dragging');
+    drag = null;
+    if (sid && to !== undefined) { if (to) tabGroups.of[sid] = to; else delete tabGroups.of[sid]; }
+    pruneTabGroups();
+    saveTabs();
+  });
+}
 
 // Open server tabs (in tab order) are remembered; Settings → General → reopen them at startup.
 const tabIds = () => [...$('#tabs').querySelectorAll('.tab[data-sid]')].map(t => t.dataset.sid);
@@ -280,6 +468,7 @@ function paintReconnect() {
   const n = failedViews().length;
   $('#reconnAll').hidden = !n;
   $('#reconnAll').textContent = `⟳ Reconnect failed (${n})`;
+  paintTabGroups(); // a collapsed group shows it too
 }
 $('#reconnAll').onclick = () => { for (const [sid] of failedViews()) reconnect(sid); };
 // Fresh page in the same tab position; the tab on screen stays on screen.
@@ -291,7 +480,8 @@ function reconnect(sid) {
   views.delete(sid);
   const p = openServer(s); // adds the tab and shows it synchronously, then connects
   next.before(views.get(sid).tabEl);
-  show(cur);
+  layoutTabGroups();
+  show(cur, true);
   saveTabs();
   paintReconnect();
   return p;
@@ -353,7 +543,7 @@ function openInBackground(s) {
   if (views.has(s.id)) return toast(`${s.name} is already open`);
   const cur = shownId;
   openServer(s); // shows the new page synchronously, then connects
-  show(cur);
+  show(cur, true);
 }
 // Group clicked in the tree: All Servers page with only that group expanded.
 function openGroupInAll(name) {
@@ -1481,7 +1671,9 @@ function syncBulkPw() {
   $('#bulkForm .bulk-pw').hidden = users.some(u => userText(u) === e.login.value);
 }
 $('#bulkForm').elements.login.oninput = syncBulkPw;
-const envMenu = async x => ({ bulk: () => bulkEdit(x.name, servers.filter(s => envOfServer(s) === x.id)), edit: () => editEnv(x.id) })[await api.menu([
+const envMenu = async x => ({ tabs: () => newTabGroupFromEnv(x), bulk: () => bulkEdit(x.name, servers.filter(s => envOfServer(s) === x.id)), edit: () => editEnv(x.id) })[await api.menu([
+  { id: 'tabs', label: 'Open as a tab group…', enabled: serversOfEnv(x).length > 0 },
+  { sep: true },
   { id: 'bulk', label: 'Edit Environment Servers (bulk)…', enabled: idsOfEnv(x.id).length > 0 },
   { id: 'edit', label: 'Edit environment…' },
 ])]?.();
@@ -2083,6 +2275,7 @@ function recPaint() {
   $('#recAll').hidden = !recs.size;
   $('#recAll').replaceChildren('⏺', el('small', { textContent: 'Rec' }), ` ${recs.size}`);
   for (const v of views.values()) { v.tabEl.classList.toggle('rec', [...recs].some(x => x.v === v)); v.paintRec?.(); }
+  paintTabGroups();
 }
 // Quit / close window with recordings running: cancel it, ask Save / Discard / Cancel, then quit for real.
 let recQuitOk = false;
@@ -2786,6 +2979,7 @@ async function closeServer(serverId) {
   v.dispose();
   views.delete(serverId);
   paintReconnect();
+  pruneTabGroups();
   saveTabs();
   show('home');
 }
@@ -2874,10 +3068,20 @@ async function serverDetails(s) {
   ask({ title: d.s.name, ok: 'Close', body: d.table });
 }
 const copyText = t => navigator.clipboard.writeText(t).then(() => toast(`Copied ${t}`), err => toast(cleanErr(err), true));
+async function closeTabs(list) {
+  const cur = shownId;
+  if (!(await recFinish(list.flatMap(x => views.get(x)?.recs() || []), 'Close tabs'))) return;
+  for (const x of list) await closeServer(x);
+  if (views.has(cur)) show(cur, true);
+}
 async function tabMenu(sid) {
   const v = views.get(sid), s = servers.find(x => x.id === sid) || v.server;
-  const ids = tabIds(), i = ids.indexOf(sid), failed = failedViews().length;
+  const ids = tabIds(), i = ids.indexOf(sid), failed = failedViews().length, tg = tabGroupOf(sid);
   const pick = await api.menu([
+    { id: 'tgNew', label: 'New tab group…' },
+    ...tabGroups.list.filter(g => g !== tg).map(g => ({ id: 'tg:' + g.id, label: `Move to tab group "${g.name}"` })),
+    ...(tg ? [{ id: 'tgOut', label: `Remove from tab group "${tg.name}"` }] : []),
+    { sep: true },
     { id: 'details', label: 'Get server details' },
     { id: 'edit', label: 'Edit Server', enabled: !s.local },
     { id: 'refreshName', label: 'Refresh host name', enabled: !!s.autoName && canEdit(s) },
@@ -2900,13 +3104,10 @@ async function tabMenu(sid) {
     { sep: true },
     { id: 'appearance', label: 'Appearance…' },
   ]);
-  const closeMany = async list => {
-    const cur = shownId;
-    if (!(await recFinish(list.flatMap(x => views.get(x)?.recs() || []), 'Close tabs'))) return;
-    for (const x of list) await closeServer(x);
-    if (views.has(cur)) show(cur);
-  };
+  if (pick?.startsWith('tg:')) return setTabGroup([sid], tabGroups.list.find(g => g.id === pick.slice(3)));
   ({
+    tgNew: () => newTabGroupFromTabs(sid),
+    tgOut: () => setTabGroup([sid], null),
     details: () => serverDetails(s),
     edit: () => editServer(s),
     copyIp: () => copyText(s.host),
@@ -2919,9 +3120,9 @@ async function tabMenu(sid) {
     failed: () => $('#reconnAll').click(),
     recStop: () => recSave(v.recs()),
     close: () => closeServer(sid),
-    all: () => closeMany(ids),
-    others: () => closeMany(ids.filter(x => x !== sid)),
-    right: () => closeMany(ids.slice(i + 1)),
+    all: () => closeTabs(ids),
+    others: () => closeTabs(ids.filter(x => x !== sid)),
+    right: () => closeTabs(ids.slice(i + 1)),
     appearance: async () => { await openSettings(); settingsTab('appearance'); },
   })[pick]?.();
 }
@@ -2941,6 +3142,7 @@ async function openServer(s) {
   tabEl.oncontextmenu = e => { e.preventDefault(); tabMenu(s.id); };
   const v = { root, tabEl, connId: null, panel: 'files', server: s, failed: false };
   views.set(s.id, v);
+  layoutTabGroups();
   saveTabs();
 
   q('.sname').textContent = s.name;
@@ -4318,7 +4520,7 @@ async function openServer(s) {
   v.syncHist = syncHist;
 
   pickPanel(s.local ? 'term' : defaultPanel());
-  show(s.id);
+  show(s.id, true);
   try {
     v.connId = await api.ssh.connect(s.id);
   } catch (e) {
@@ -4346,13 +4548,14 @@ setInterval(() => {
 
 loadAcct().then(refreshServers).then(() => {
   bcastRestore();
-  if (!restoreTabsOn()) return;
+  if (!restoreTabsOn()) return pruneTabGroups();
   let ids = [];
   try { ids = JSON.parse(localStorage.getItem('openTabs')) || []; } catch { /* nothing to reopen */ }
   for (const sid of ids) {
     const s = sid === LOCAL ? LOCAL_SERVER : servers.find(x => x.id === sid);
     if (s) openServer(s);
   }
+  pruneTabGroups();
   show('home');
 });
 
