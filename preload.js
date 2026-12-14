@@ -10,7 +10,7 @@ contextBridge.exposeInMainWorld('api', {
     list: () => ipcRenderer.invoke('servers:list'),
     save: s => ipcRenderer.invoke('servers:save', s),
     import: () => ipcRenderer.invoke('servers:import'),
-    export: () => ipcRenderer.invoke('servers:export'),
+    export: envId => ipcRenderer.invoke('servers:export', envId), // none: all your own servers
     delete: id => ipcRenderer.invoke('servers:delete', id),
     setLogPaths: (id, paths) => ipcRenderer.invoke('servers:setLogPaths', id, paths),
     setAlerts: (id, alerts) => ipcRenderer.invoke('servers:setAlerts', id, alerts),

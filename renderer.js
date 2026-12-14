@@ -2856,7 +2856,19 @@ $('#srvImport').onclick = async () => {
   catch (e) { toast(e.message, true); }
 };
 $('#srvExport').onclick = async () => {
-  try { const f = await api.servers.export(); if (f) toast(`Exported to ${f}`); } catch (e) { toast(e.message, true); }
+  const count = e => servers.filter(s => envOfServer(s) === e.id).length;
+  const list = featureOn('envs') ? envs.list.filter(count) : [];
+  let envId = '';
+  if (list.length) { // everything, or one environment
+    const pick = await api.menu([
+      { id: 'all', label: `Export all your servers (${servers.filter(s => !s.team).length})…`, enabled: servers.some(s => !s.team) },
+      { sep: true }, { id: 'h', label: 'Export one environment:', enabled: false },
+      ...list.map(e => ({ id: 'env:' + e.id, label: `${envIcon(e)} ${e.name} (${count(e)})…` })),
+    ]);
+    if (!pick) return;
+    if (pick !== 'all') envId = pick.slice(4);
+  }
+  try { const f = await api.servers.export(envId); if (f) toast(`Exported to ${f}`); } catch (e) { toast(e.message, true); }
 };
 $('#scriptsManual').onclick = () => api.help.manual('scripting');
 
