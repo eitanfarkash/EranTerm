@@ -201,7 +201,7 @@ const AUDIT = {
   'scripts:setGlobals': v => ({ action: 'script.globals', detail: `${Object.keys(v || {}).length} global variables` }),
   'scripts:restoreBuiltins': () => ({ action: 'script.restoreBuiltins' }),
   'servers:import': () => ({ action: 'server.import' }),
-  'servers:export': () => ({ action: 'server.export' }),
+  'servers:export': id => ({ action: 'server.export', target: id && (envData().envs.find(x => x.id === id)?.name || id) }),
   'scripts:import': () => ({ action: 'script.import' }),
   'scripts:export': () => ({ action: 'script.export' }),
   'deploy:save': d => ({ action: `deployment.${verb(deployments(), d.id)}`, target: d.name }),
@@ -607,13 +607,22 @@ ipcMain.handle('servers:save', async (_e, s) => {
   return publicServer(rec);
 });
 
-// Export/import carry no passwords or saved users (secrets stay on this machine); import skips name+host duplicates.
-ipcMain.handle('servers:export', async () => {
-  const list = personalServers();
+// Same rule as envOfServer in the renderer: a group decides for its servers; no valid environment = Local.
+function envOfServer(s) {
+  if (s.team) return 'team';
+  if (!s.group) return validEnv(s.env) || 'local';
+  return servers().some(x => x.team && x.group === s.group) || teamGroups().some(g => g.name === s.group) ? 'team' : validEnv(envData().groups[s.group]) || 'local';
+}
+// Export/import carry no logins (see serverexport.js); import skips name+host duplicates.
+const { exportData, exportFileName } = require('./serverexport');
+// envId: only that environment's servers; none: all your own servers.
+ipcMain.handle('servers:export', async (_e, envId) => {
+  const list = envId ? servers().filter(s => envOfServer(s) === envId) : personalServers();
+  const env = envData().envs.find(x => x.id === envId); // Local and Team aren't written as an environment
   if (!list.length) throw new Error('No servers to export.');
-  const { canceled, filePath } = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('downloads'), 'eranterm-servers.json') });
+  const { canceled, filePath } = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('downloads'), exportFileName(env?.name || envId)) });
   if (canceled) return null;
-  fs.writeFileSync(filePath, JSON.stringify(list.map(({ id, passwordEnc, userId, lastSeen, ...x }) => x), null, 2));
+  fs.writeFileSync(filePath, JSON.stringify(exportData(list, env), null, 2));
   return filePath;
 });
 ipcMain.handle('servers:import', async () => {
@@ -638,7 +647,24 @@ ipcMain.handle('servers:import', async () => {
       logPaths: Array.isArray(s.logPaths) ? s.logPaths.map(String) : undefined,
     });
   }
-  if (added.length) { writeServers([...list, ...added]); scheduleAvail(); }
+  if (added.length) {
+    const name = String(data.environment?.name || '').trim().slice(0, 100);
+    if (name && !['local', 'team'].includes(name.toLowerCase())) { // exported from one environment: back into the one with that name, created if missing
+      const ed = envData();
+      let env = ed.envs.find(e => e.name.toLowerCase() === name.toLowerCase());
+      if (!env) {
+        env = { id: crypto.randomUUID(), key: envKey(name, new Set(['local', 'team', ...ed.envs.map(e => e.key)])), name,
+          color: /^#[0-9a-f]{6}$/i.test(data.environment.color || '') ? data.environment.color : '', description: '', vars: {} };
+        ed.envs.push(env);
+      }
+      // A group that already exists here stays in its environment, and its new servers with it.
+      const known = new Set([...groupList(), ...teamGroups().map(g => g.name), ...list.map(s => s.group)]);
+      for (const s of added) if (!s.group) s.env = env.id; else if (!known.has(s.group)) ed.groups[s.group] = env.id;
+      writeJson('environments.json', ed);
+    }
+    writeServers([...list, ...added]);
+    scheduleAvail();
+  }
   return added.length;
 });
 
