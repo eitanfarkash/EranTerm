@@ -520,7 +520,7 @@ function renderNav() {
   $('#scriptsView').hidden = homeMode !== 'scripts';
   $('#bcastView').hidden = homeMode !== 'bcast';
   $('#home .content').classList.toggle('flush', homeMode === 'deploy');
-  $('#home .content').classList.toggle('fill', homeMode === 'scripts' || homeMode === 'bcast');
+  $('#home .content').classList.toggle('fill', ['scripts', 'bcast', 'envs'].includes(homeMode));
   if (homeMode === 'deploy') deploys ||= initDeployments($('#deployView .panel'));
   if (homeMode === 'apps') apps ||= initApplications($('#appsView .panel'));
   if (homeMode === 'scripts') homeScripts().load();
@@ -797,6 +797,38 @@ const tiBtn = (n, title, fn, cls = 'icon') => { const b = iconBtn('', title, fn,
 const chev = shut => { const e = el('span', { className: 'caret' }); e.append(tiSvg(shut ? 'chevron-right' : 'chevron-down')); return e; };
 // All Servers view: 'tree' (Option A, details on hover) or 'grid' (every column: IP, tags, …).
 const srvView = () => { try { return localStorage.getItem('srvView') === 'grid' ? 'grid' : 'tree'; } catch { return 'tree'; } };
+// Button + popover to choose which server fields a page shows. views: { <view>: { title, fields: [[key, label, …]], def: [keys] } };
+// each view keeps its own choice (localStorage). The popover lives outside the page, so it stays open while that is redrawn.
+function fieldPicker({ id, key, button, view, changed, views }) {
+  let saved; try { saved = JSON.parse(localStorage.getItem(key)); } catch { /* defaults */ }
+  const sets = Object.fromEntries(Object.entries(views).map(([v, d]) => [v, new Set(Array.isArray(saved?.[v]) ? saved[v] : d.def)]));
+  const pop = el('div', { id, className: 'fieldspop', popover: 'auto' });
+  const save = () => { try { localStorage.setItem(key, JSON.stringify(Object.fromEntries(Object.entries(sets).map(([v, s]) => [v, [...s]])))); } catch { /* not remembered */ } changed(); };
+  const fill = () => {
+    const v = view(), set = sets[v];
+    pop.replaceChildren(el('b', { textContent: views[v].title }),
+      el('label', {}, el('input', { type: 'checkbox', checked: true, disabled: true }), ' Server name'),
+      ...views[v].fields.map(([k, label]) => el('label', {}, el('input', { type: 'checkbox', checked: set.has(k),
+        onchange: e => { if (e.target.checked) set.add(k); else set.delete(k); save(); } }), ' ' + label)),
+      el('button', { type: 'button', className: 'linkbtn', textContent: 'Reset to default', onclick: () => { sets[v] = new Set(views[v].def); save(); fill(); } }));
+  };
+  pop.addEventListener('beforetoggle', e => {
+    if (e.newState !== 'open') return;
+    fill();
+    const r = $(button).getBoundingClientRect();
+    pop.style.top = r.bottom + 4 + 'px';
+    pop.style.right = Math.max(8, innerWidth - r.right) + 'px';
+  });
+  document.body.append(pop);
+  return { pop, has: (v, k) => sets[v].has(k), list: v => [...sets[v]] };
+}
+// All Servers: the table gets the chosen fields as data-f; style.css shows or hides the cells by it.
+const SRV_FIELDS = [['type', 'Type'], ['conn', 'Connection (user@address)'], ['tags', 'Tags'], ['details', 'Details'], ['alerts', 'Alerts'], ['seen', 'Last seen']];
+const srvFields = fieldPicker({ id: 'srvFieldsPop', key: 'srvFields', button: '#srvFields', view: srvView, changed: () => renderServers(), views: {
+  tree: { title: 'Fields in the tree', fields: [['host', 'Address'], ...SRV_FIELDS], def: ['host', 'alerts'] },
+  grid: { title: 'Fields in the table', fields: [['state', 'State'], ...SRV_FIELDS, ['actions', 'Actions']], def: ['state', ...SRV_FIELDS.map(f => f[0]), 'actions'] },
+} });
+$('#srvFields').popoverTargetElement = srvFields.pop;
 // Online / offline counters (painted by paintAvail as checks come in).
 const upDown = list => { const e = el('span', { className: 'updown' }); e.dataset.ud = list.map(s => s.id).join(','); return e; };
 // Drag and drop: servers onto a group / environment / another server; groups onto an environment.
@@ -904,6 +936,9 @@ function renderServers() {
   const tree = srvView() === 'tree', nested = curEnv === 'all' && !g; // All environments: Environment → Group → Server
   $('#srvTable').classList.toggle('tree', tree);
   $('#srvTable').classList.toggle('nested', nested);
+  const shown = srvFields.list(srvView());
+  $('#srvTable').dataset.f = shown.join(' ');
+  $('#srvTable').classList.toggle('cols', tree && shown.some(f => !['host', 'alerts'].includes(f))); // more than the tree's own: show the titles
   const rows = serverTreeRows(list, { q, g, nested, shut: key => collapsed.has(key), fold: key => { collapsed[collapsed.has(key) ? 'delete' : 'add'](key); saveCollapsed(); renderServers(); } });
   $('#serverRows').replaceChildren(...rows);
   paintAvail();
@@ -4595,19 +4630,40 @@ async function moveGroup(g, envId) {
 }
 // Environments page state: cards start folded; groups inside start open.
 // (iconBtn stops the click, so header buttons don't also fold the card.)
-// Column widths of the Environments page: null = automatic (fits the names), else px set by dragging a separator.
+// Column widths of the Environments page: null = automatic (fits the names, the servers get the rest), else the share of the row (0-1) set by dragging a separator,
+// so the columns grow and shrink with the window. Values over 1 are px saved by older versions.
 const envColW = (() => { try { const w = JSON.parse(localStorage.getItem('envColW')); return Array.isArray(w) ? w : [null, null]; } catch { return [null, null]; } })();
-const envColsTpl = () => `${envColW[0] ? envColW[0] + 'px' : 'minmax(150px, max-content)'} ${envColW[1] ? envColW[1] + 'px' : 'minmax(150px, max-content)'} minmax(0, 1fr)`;
+const envColsTpl = () => {
+  const full = $('#envsList').clientWidth || 1000;
+  envColW.forEach((w, i) => { if (w > 1) envColW[i] = Math.min(0.4, w / full); });
+  return [...envColW.slice(0, 2).map(w => (w ? `minmax(120px, ${(w * 100).toFixed(2)}%)` : 'fit-content(30%)')), 'minmax(0, 1fr)'].join(' ');
+};
 function envColResize(ev, i) {
   ev.preventDefault(); ev.stopPropagation();
   const wrap = ev.target.closest('.envcols'), x0 = ev.clientX, w0 = ev.target.parentElement.getBoundingClientRect().width;
   const save = () => { try { localStorage.setItem('envColW', JSON.stringify(envColW)); } catch { /* not remembered */ } };
-  const move = m => { envColW[i] = Math.max(120, Math.round(w0 + m.clientX - x0)); wrap.style.gridTemplateColumns = envColsTpl(); };
+  const move = m => { envColW[i] = Math.min(0.4, Math.max(120, w0 + m.clientX - x0) / wrap.clientWidth); wrap.style.gridTemplateColumns = envColsTpl(); };
   const up = () => { document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up); document.body.classList.remove('resizing'); save(); };
   document.body.classList.add('resizing');
   document.addEventListener('mousemove', move); document.addEventListener('mouseup', up);
 }
 const envUi = { selEnv: null, selGroup: null, q: '', sort: '', view: (() => { try { return localStorage.getItem('envSrvView') === 'grid' ? 'grid' : 'list'; } catch { return 'list'; } })() };
+// Which server fields the page shows, per view (the name always). List: key, title, column width, what to show.
+// Grid: key, title and the cell's place in serverRow.
+const ENV_LIST_FIELDS = [
+  ['host', 'Address', 'minmax(95px, 1.1fr)', s => [s.host]],
+  ['user', 'User', 'minmax(60px, .8fr)', s => [s.username || '—'], s => (s.userLabel ? `Saved user: ${s.userLabel}` : s.username)],
+  ['type', 'Type', '48px', s => [typeOf(s).toUpperCase()]],
+  ['os', 'OS', 'minmax(60px, .7fr)', s => [osKey(s) === 'unknown' ? '—' : OS_TAG[osKey(s)] || osKey(s)], s => s.osInfo],
+  ['tags', 'Tags', 'minmax(60px, 1fr)', s => tagsOf(s).map(t => el('span', { className: 'tag', textContent: t })), s => tagsOf(s).join(', ')],
+  ['details', 'Details', 'minmax(0, 1.8fr)', s => [s.details || '']],
+  ['seen', 'Last seen', 'minmax(70px, .8fr)', s => [ago(s.lastSeen)]],
+];
+const ENV_GRID_FIELDS = [['state', 'State', 0], ['type', 'Type', 2], ['conn', 'Connection', 3], ['tags', 'Tags', 4], ['details', 'Details', 5], ['alerts', 'Alerts', 6], ['seen', 'Last seen', 7], ['actions', 'Actions', 8]];
+const envFields = fieldPicker({ id: 'envFieldsPop', key: 'envFields', button: '#envFieldsBtn', view: () => envUi.view, changed: () => renderEnvPage(), views: {
+  list: { title: 'Fields in the list', fields: ENV_LIST_FIELDS, def: ['host', 'details'] },
+  grid: { title: 'Fields in the grid', fields: ENV_GRID_FIELDS, def: ENV_GRID_FIELDS.map(f => f[0]) },
+} });
 function renderEnvPage() {
   $('#envsBadge').textContent = `${envs.list.length}`;
   const allGroups = [...new Set([...savedGroups, ...servers.map(s => s.group).filter(Boolean)])].sort((a, b) => a.localeCompare(b));
@@ -4646,7 +4702,7 @@ function renderEnvPage() {
       acts(muteBtn(idsOfEnv(x.id), `all servers in ${x.name}`),
         iconBtn('✎', 'Edit environment (name, description, color, parameters)', () => editEnv(x.id)),
         ...(!x.builtin ? [iconBtn('🗑', 'Delete environment', () => deleteEnv(x), 'icon danger')] : []))],
-      () => { envUi.selEnv = x.id; envUi.selGroup = null; renderEnvPage(); }, `${names.length} groups · ${total} servers`);
+      () => { envUi.selEnv = x.id; envUi.selGroup = null; renderEnvPage(); }, `${x.name}: ${names.length} groups · ${total} servers`);
     dropZone(row, x.id, null); // drop a group (or a server) here to move it to this environment
     row.oncontextmenu = ev => { ev.preventDefault(); envMenu(x); };
     return row;
@@ -4658,7 +4714,7 @@ function renderEnvPage() {
       el('small', { className: 'cnt', textContent: String(inGroup(n).length) }),
       el('span', { className: 'chev', textContent: '›' }),
       acts(muteBtn(idsOfGroup(n), `all servers in ${n}`), iconBtn('✎', `Edit group ${n}`, () => editGroup(n)), iconBtn('🗑', `Delete group ${n}`, () => deleteGroup(n), 'icon danger'))],
-      () => { envUi.selGroup = n; renderEnvPage(); }, e.id === 'team' ? '' : 'Drag onto an environment to move this group');
+      () => { envUi.selGroup = n; renderEnvPage(); }, e.id === 'team' ? n : `${n}: drag onto an environment to move this group`);
     tintGroup(row, n);
     if (e.id !== 'team') drag(row, { grp: n, env: e.id });
     dropZone(row, e.id, n); // drop a server here to put it in this group
@@ -4674,38 +4730,50 @@ function renderEnvPage() {
   const list = (g == null ? [] : inGroup(g)).filter(x => !q || has(e.name) || has(g) || srvMatch(x)).sort((a, b) => b.starred - a.starred || a.name.localeCompare(b.name));
   const gname = g === UNG ? 'Ungrouped' : g;
   const grid = envUi.view === 'grid';
+  const shown = ENV_LIST_FIELDS.filter(f => envFields.has('list', f[0])), cells = [1, ...ENV_GRID_FIELDS.filter(f => envFields.has('grid', f[0])).map(f => f[2])].sort((a, b) => a - b);
+  const tpl = ['8px', 'minmax(76px, 1.4fr)', ...shown.map(f => f[2])].join(' ');
   const col3 = !list.length ? [el('p', { className: 'muted pad', textContent: g == null ? 'Select a group.' : 'No servers.' })]
     : grid ? [el('div', { className: 'gridwrap' }, el('table', { className: 'grid envsrvtbl' },
-      el('thead', {}, el('tr', {}, ...['State', 'Server', 'Type', 'Connection', 'Tags', 'Details', 'Alerts', 'Last seen', 'Actions'].map(h => el('th', { className: h === 'State' ? 'state' : h === 'Actions' ? 'r' : '', textContent: h })))),
-      el('tbody', {}, ...list.map(x => { const tr = serverRow(x); tr.onclick = null; return tr; }))))]
-    : list.map(x => {
-      const row = item('srvit', [avMark(x.id, 'server'), el('span', { className: 'g', textContent: x.name }), el('small', { className: 'ip mono', textContent: x.host }),
+      el('thead', {}, el('tr', {}, ...['State', 'Server', 'Type', 'Connection', 'Tags', 'Details', 'Alerts', 'Last seen', 'Actions'].filter((_, i) => cells.includes(i)).map(h => el('th', { className: h === 'State' ? 'state' : h === 'Actions' ? 'r' : '', textContent: h })))),
+      el('tbody', {}, ...list.map(x => { const tr = serverRow(x); tr.onclick = null; tr.replaceChildren(...[...tr.children].filter((_, i) => cells.includes(i))); return tr; }))))]
+    : [el('div', { className: 'fldhd', style: `grid-template-columns: ${tpl}` }, el('span'), ...['Server', ...shown.map(f => f[1])].map(t => el('span', { textContent: t }))), ...list.map(x => {
+      const row = item('srvit', [avMark(x.id, 'server'), el('span', { className: 'g', textContent: x.name }),
+        ...shown.map(([k, , , show, tip]) => { const kids = show(x); return el('small', { className: 'fld' + (k === 'host' ? ' mono' : ''), title: (tip ? tip(x) : kids[0]) || '' }, ...kids); }),
         acts(muteBtn([x.id], x.name), iconBtn('✎', canEdit(x) ? 'Edit' : 'Your login for this team server', () => editServer(x)),
-          iconBtn('▶', 'Connect', () => connectServer(x)))], null, 'Double-click to connect');
+          iconBtn('▶', 'Connect', () => connectServer(x)))], null, `${x.name} (${x.host}): double-click to connect`);
       row.ondblclick = () => (views.has(x.id) ? show(x.id) : openInBackground(x));
       if (canEdit(x) && !x.team) drag(row, { srv: x });
+      row.style.gridTemplateColumns = tpl;
       return row;
-    });
+    })];
+  const fieldsBtn = tiBtn('columns', 'Choose the fields to show', () => {});
+  fieldsBtn.id = 'envFieldsBtn';
+  fieldsBtn.popoverTargetElement = envFields.pop;
   const viewBtn = (k, label, title) => el('button', { type: 'button', className: 'icon' + (envUi.view === k ? ' on' : ''), textContent: label, title,
     onclick: () => { envUi.view = k; try { localStorage.setItem('envSrvView', k); } catch { /* not remembered */ } renderEnvPage(); } });
   const hd = (text, ...btns) => el('div', { className: 'hd' }, el('span', { textContent: text }), el('span', { className: 'ab' }, ...btns));
   const sep = i => el('div', { className: 'sep', title: 'Drag to resize · double-click for automatic width', onmousedown: ev => envColResize(ev, i),
     ondblclick: ev => { envColW[i] = null; ev.target.closest('.envcols').style.gridTemplateColumns = envColsTpl(); try { localStorage.setItem('envColW', JSON.stringify(envColW)); } catch { /* ignore */ } } });
+  const body = (key, kids) => { const b = el('div', { className: 'colbody' }, ...kids); b.dataset.key = key; return b; }; // scrolls on its own
   const wrap = el('div', { className: 'envcols' },
-    el('div', { className: 'col' }, hd('Environments', iconBtn('＋', 'New environment', () => editEnv(null))), ...col1, sep(0)),
-    el('div', { className: 'col' }, hd(`Groups in ${e.name}`, ...(e.id === 'team' ? [] : [addGroupBtn(`Add a group to ${e.name}`, () => editGroup('', e.id))])), ...col2, sep(1)),
-    el('div', { className: 'col' }, hd(g == null ? 'Servers' : `Servers in ${gname}`, viewBtn('list', '☰', 'List'), viewBtn('grid', '▦', 'Grid with all the details')), ...col3));
+    el('div', { className: 'col' }, hd('Environments', iconBtn('＋', 'New environment', () => editEnv(null))), body('envs', col1), sep(0)),
+    el('div', { className: 'col' }, hd('Groups', ...(e.id === 'team' ? [] : [addGroupBtn(`Add a group to ${e.name}`, () => editGroup('', e.id))])), body(`groups ${e.id}`, col2), sep(1)),
+    el('div', { className: 'col' }, hd(g == null ? 'Servers' : `Servers in ${gname}`, fieldsBtn, viewBtn('list', '☰', 'List'), viewBtn('grid', '▦', 'Grid with all the details')), body(`servers ${e.id} ${g}`, col3)));
   wrap.style.gridTemplateColumns = envColsTpl();
+  const was = new Map([...document.querySelectorAll('#envsList .colbody')].map(b => [b.dataset.key, b.scrollTop]));
   $('#envsList').replaceChildren(wrap);
+  for (const b of wrap.querySelectorAll('.colbody')) b.scrollTop = was.get(b.dataset.key) || 0; // a click redraws: stay where you were
 }
 // Row action buttons sit just right of the row's end (after its › arrow), over the next column, with a solid
 // background so the text under them doesn't show through. They stay while the mouse is anywhere in the row.
+// Placed on the window (position: fixed), since the columns scroll and would cut them.
 $('#envsList').addEventListener('mouseover', ev => {
   const row = ev.target.closest?.('.it'), bar = row?.querySelector('.iacts');
   if (!bar) return;
   const r = row.getBoundingClientRect(), box = row.closest('.envcols').getBoundingClientRect();
   const w = bar.offsetWidth || bar.children.length * 26 + 6;
-  bar.style.left = Math.max(4, Math.min(r.right + 4, box.right - w - 6) - r.left) + 'px';
+  bar.style.left = Math.max(r.left + 4, Math.min(r.right + 4, box.right - w - 6)) + 'px';
+  bar.style.top = r.top + 3 + 'px';
 });
 $('#envsQ').oninput = e => { envUi.q = e.target.value.trim().toLowerCase(); renderEnvPage(); };
 $('#envsSort').onchange = e => { envUi.sort = e.target.value; renderEnvPage(); };
