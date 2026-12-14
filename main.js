@@ -13,10 +13,12 @@ const { METRICS_CMD, parseMetrics, TOP_CMD, parseTop } = require('./metrics');
 const { killCmd, DROP_CACHES_CMD, SCAN_CMD, parseScan, cleanCmd } = require('./maint');
 const winlogs = require('./winlogs');
 const { invCmd, parseInv, svcCmd, winKillCmd } = require('./inventory');
+const docker = require('./docker');
 const { shq, buildRdp, remoteDir, AI_PROVIDERS, validModel, normModel, parseCliModels, buildAiRequest, parseAiResponse, buildModelsRequest, parseModels, hostKeyDecision, fmtSize } = require('./util');
 const { runDeployment, toSteps } = require('./deploy');
 const cloud = require('./cloud');
 const apps = require('./apps');
+const { clusterPlan, okHost } = require('./clusteryaml');
 
 const rpath = path.posix;
 
@@ -195,13 +197,14 @@ const AUDIT = {
   'groups:save': (old, name, color) => ({ action: old ? 'group.modify' : 'group.create', target: name, detail: [old && old !== name ? `renamed from ${old}` : '', color ? `color ${color}` : ''].filter(Boolean).join(' · ') }),
   'groups:delete': name => ({ action: 'group.delete', target: name }),
   'envs:save': e => ({ action: `env.${e.id ? 'modify' : 'create'}`, target: e.name || e.id, detail: `${Object.keys(e.vars || {}).length} parameters` }),
+  'envs:yamlImport': p => ({ action: 'env.create', target: p?.env, detail: `from a cluster YAML · ${(p?.servers || []).length} servers` }),
   'envs:delete': id => ({ action: 'env.delete', target: envData().envs.find(x => x.id === id)?.name || id }),
   'scripts:save': sc => ({ action: `script.${verb(userScripts(), sc.id)}`, target: sc.name }),
   'scripts:delete': id => ({ action: 'script.delete', target: userScripts().find(x => x.id === id)?.name || id }),
   'scripts:setGlobals': v => ({ action: 'script.globals', detail: `${Object.keys(v || {}).length} global variables` }),
   'scripts:restoreBuiltins': () => ({ action: 'script.restoreBuiltins' }),
   'servers:import': () => ({ action: 'server.import' }),
-  'servers:export': () => ({ action: 'server.export' }),
+  'servers:export': id => ({ action: 'server.export', target: id && (envData().envs.find(x => x.id === id)?.name || id) }),
   'scripts:import': () => ({ action: 'script.import' }),
   'scripts:export': () => ({ action: 'script.export' }),
   'deploy:save': d => ({ action: `deployment.${verb(deployments(), d.id)}`, target: d.name }),
@@ -607,13 +610,22 @@ ipcMain.handle('servers:save', async (_e, s) => {
   return publicServer(rec);
 });
 
-// Export/import carry no passwords or saved users (secrets stay on this machine); import skips name+host duplicates.
-ipcMain.handle('servers:export', async () => {
-  const list = personalServers();
+// Same rule as envOfServer in the renderer: a group decides for its servers; no valid environment = Local.
+function envOfServer(s) {
+  if (s.team) return 'team';
+  if (!s.group) return validEnv(s.env) || 'local';
+  return servers().some(x => x.team && x.group === s.group) || teamGroups().some(g => g.name === s.group) ? 'team' : validEnv(envData().groups[s.group]) || 'local';
+}
+// Export/import carry no logins (see serverexport.js); import skips name+host duplicates.
+const { exportData, exportFileName } = require('./serverexport');
+// envId: only that environment's servers; none: all your own servers.
+ipcMain.handle('servers:export', async (_e, envId) => {
+  const list = envId ? servers().filter(s => envOfServer(s) === envId) : personalServers();
+  const env = envData().envs.find(x => x.id === envId); // Local and Team aren't written as an environment
   if (!list.length) throw new Error('No servers to export.');
-  const { canceled, filePath } = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('downloads'), 'eranterm-servers.json') });
+  const { canceled, filePath } = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('downloads'), exportFileName(env?.name || envId)) });
   if (canceled) return null;
-  fs.writeFileSync(filePath, JSON.stringify(list.map(({ id, passwordEnc, userId, lastSeen, ...x }) => x), null, 2));
+  fs.writeFileSync(filePath, JSON.stringify(exportData(list, env), null, 2));
   return filePath;
 });
 ipcMain.handle('servers:import', async () => {
@@ -638,7 +650,24 @@ ipcMain.handle('servers:import', async () => {
       logPaths: Array.isArray(s.logPaths) ? s.logPaths.map(String) : undefined,
     });
   }
-  if (added.length) { writeServers([...list, ...added]); scheduleAvail(); }
+  if (added.length) {
+    const name = String(data.environment?.name || '').trim().slice(0, 100);
+    if (name && !['local', 'team'].includes(name.toLowerCase())) { // exported from one environment: back into the one with that name, created if missing
+      const ed = envData();
+      let env = ed.envs.find(e => e.name.toLowerCase() === name.toLowerCase());
+      if (!env) {
+        env = { id: crypto.randomUUID(), key: envKey(name, new Set(['local', 'team', ...ed.envs.map(e => e.key)])), name,
+          color: /^#[0-9a-f]{6}$/i.test(data.environment.color || '') ? data.environment.color : '', description: '', vars: {} };
+        ed.envs.push(env);
+      }
+      // A group that already exists here stays in its environment, and its new servers with it.
+      const known = new Set([...groupList(), ...teamGroups().map(g => g.name), ...list.map(s => s.group)]);
+      for (const s of added) if (!s.group) s.env = env.id; else if (!known.has(s.group)) ed.groups[s.group] = env.id;
+      writeJson('environments.json', ed);
+    }
+    writeServers([...list, ...added]);
+    scheduleAvail();
+  }
   return added.length;
 });
 
@@ -766,6 +795,58 @@ ipcMain.handle('envs:save', async (_e, env) => {
   ed.envs = prev ? ed.envs.map(e => (e.id === rec.id ? rec : e)) : [...ed.envs, rec];
   writeJson('environments.json', ed);
   return rec.id;
+});
+// New environment from a cluster YAML (see clusteryaml.js): pick or link a file, preview it, then create everything.
+const YAML_MAX = 5e6;
+async function readYamlSrc(src) {
+  if (/^https?:/i.test(src)) {
+    const r = await fetch(src, { signal: AbortSignal.timeout(20e3) }).catch(e => { throw new Error(`Cannot open the link: ${e.cause?.message || e.message}`); });
+    if (!r.ok) throw new Error(`Cannot open the link: the server answered ${r.status}${[401, 403].includes(r.status) ? ' (it needs a login: download the file and choose it here)' : ''}`);
+    if (Number(r.headers.get('content-length')) > YAML_MAX) throw new Error('The file is too big for a cluster YAML.');
+    return r.text();
+  }
+  const st = fs.statSync(src, { throwIfNoEntry: false });
+  if (!st?.isFile()) throw new Error('File not found.');
+  if (st.size > YAML_MAX) throw new Error('The file is too big for a cluster YAML.');
+  return fs.readFileSync(src, 'utf8');
+}
+ipcMain.handle('envs:yamlPick', async () => {
+  const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'Cluster YAML', extensions: ['yaml', 'yml'] }] });
+  return r.canceled ? '' : r.filePaths[0];
+});
+ipcMain.handle('envs:yamlRead', async (_e, text) => {
+  let src = String(text || '').trim().replace(/^(['"])(.*)\1$/, '$2');
+  if (!src) throw new Error('Paste a link or choose a file first.');
+  if (/^file:/i.test(src)) src = require('node:url').fileURLToPath(src);
+  else if (/^~[\\/]/.test(src)) src = path.join(os.homedir(), src.slice(2));
+  const plan = clusterPlan(await readYamlSrc(src), src);
+  return { ...plan, exists: envData().envs.some(e => e.name.toLowerCase() === plan.env.toLowerCase()) };
+});
+// plan: { env, color, userId, servers: [{ name, host, details }] }; color = of the environment and its group; userId = the saved user they all log in with, '' = none. Everything is checked before anything is written.
+ipcMain.handle('envs:yamlImport', (_e, plan) => {
+  const name = String(plan.env || '').trim().slice(0, 100), ed = envData(), userId = String(plan.userId || ''), color = /^#[0-9a-f]{6}$/i.test(plan.color || '') ? plan.color : '';
+  if (!name) throw new Error('Environment name is required');
+  if (['local', 'team'].includes(name.toLowerCase()) || ed.envs.some(e => e.name.toLowerCase() === name.toLowerCase())) throw new Error(`An environment named "${name}" already exists`);
+  // The servers go into a group named as the environment. An empty one left from an earlier import is taken over.
+  if (name.toLowerCase() === GROUP_RESERVED.toLowerCase()) throw new Error(`"${GROUP_RESERVED}" is reserved`);
+  if (teamGroups().some(g => g.name === name) || servers().some(s => s.group === name)) throw new Error(`The group "${name}" is already in use: rename or delete it first`);
+  if (userId && !users().some(u => u.id === userId)) throw new Error('The chosen user no longer exists.');
+  const add = plan.servers.map(s => {
+    const host = String(s.host);
+    if (!okHost(host)) throw new Error(`Bad address: ${host}`);
+    return { id: crypto.randomUUID(), type: 'ssh', name: String(s.name || host).slice(0, 100), host, port: 22, username: '', domain: '', keyPath: '',
+      tags: [], starred: false, details: String(s.details || '').slice(0, 5000), group: name, userId, passwordEnc: '', os: '', noProbe: false };
+  });
+  if (!add.length) throw new Error('No servers to create.');
+  const id = crypto.randomUUID();
+  ed.envs.push({ id, key: envKey(name, new Set(['local', 'team', ...ed.envs.map(e => e.key)])), name, color, description: '', vars: {} });
+  ed.groups[name] = id;
+  writeJson('environments.json', ed);
+  writeJson('groups.json', [...new Set([...groupList(), name])]);
+  if (color) writeJson('group_colors.json', { ...groupColors(), [name]: color });
+  writeServers([...servers(), ...add.map(s => ({ ...s, env: id }))]);
+  scheduleAvail();
+  return id;
 });
 // Deleting an environment keeps its groups and servers: they move to Local.
 ipcMain.handle('envs:delete', (_e, id) => {
@@ -1109,6 +1190,24 @@ ipcMain.handle('ssh:kill', async (_e, connId, pid, force) => {
     await sudoExec(connId, cmd);
   }
 });
+// Docker tab: containers and their CPU / memory. A user outside the "docker" group can't reach the socket: retry with
+// sudo (sudoExec: passwordless or the saved password). sudo: true tells the renderer to type sudo in Logs / Shell too.
+async function dockerRun(connId, cmd, sudo) {
+  const win = await isWin(connId), full = docker.dockerCmd(cmd, win);
+  const fail = e => { const d = docker.dockerErr(e.message); throw Object.assign(new Error(d.text), d); };
+  if (sudo && !win) return { out: await sudoExec(connId, full).catch(fail), sudo: true };
+  try { return { out: await exec(getConn(connId).conn, full, true), sudo: false }; }
+  catch (e) {
+    if (win || !docker.dockerErr(e.message).needsRoot) fail(e);
+    return { out: await sudoExec(connId, full).catch(fail), sudo: true };
+  }
+}
+ipcMain.handle('docker:list', async (_e, connId) => {
+  const r = await dockerRun(connId, docker.PS_CMD);
+  return { containers: docker.parsePs(r.out), sudo: r.sudo };
+});
+ipcMain.handle('docker:action', async (_e, connId, action, name, sudo) => { await dockerRun(connId, docker.actionCmd(action, String(name)), !!sudo); });
+ipcMain.handle('docker:stats', async (_e, connId, sudo) => docker.parseStats((await dockerRun(connId, docker.STATS_CMD, !!sudo)).out));
 ipcMain.handle('maint:dropCaches', (_e, connId) => sudoExec(connId, DROP_CACHES_CMD));
 // Scan with root if possible (sizes under /var/log need it); fall back to what the user can see.
 ipcMain.handle('maint:scanDisk', async (_e, connId) =>

@@ -145,14 +145,16 @@ let deploys; // home Deployments panel, built on first visit
 let apps; // home Applications panel, built on first visit
 
 let shownId = 'home';
-function show(id) {
+function show(id, keep = false) { // keep: going back to the page we were on, so its collapsed tab group stays collapsed
   shownId = id;
+  if (!keep) unfoldTabGroup(id);
   $('#home').hidden = id !== 'home';
   $('#homeTab').classList.toggle('active', id === 'home');
   for (const [sid, v] of views) {
     v.root.hidden = sid !== id;
     v.tabEl.classList.toggle('active', sid === id);
   }
+  paintTabGroups();
   if (id === 'home') refreshServers();
   else views.get(id)?.onShow();
 }
@@ -192,7 +194,7 @@ let topNav = false; // tab shortcuts last moved the server tabs: stay on them ev
 function goTab(step, n) {
   const v = views.get(shownId);
   const inTerm = !topNav && v?.sess && document.activeElement?.closest('.panel.term') && v.sess.list().length > 0;
-  const items = inTerm ? v.sess.list() : [...document.querySelectorAll('#tabs > .tab')];
+  const items = inTerm ? v.sess.list() : [...document.querySelectorAll('#tabs > .tab')].filter(t => !t.hidden || (!n && t.classList.contains('active'))); // tabs in a collapsed group are skipped
   const at = inTerm ? items.indexOf(v.sess.cur()) : items.findIndex(t => t.classList.contains('active'));
   const to = n ? Math.min(n, items.length) - 1 : (at + step + items.length) % items.length;
   if (!items[to] || to === at) return;
@@ -258,8 +260,194 @@ function dragReorder(box, sel, done) {
   });
   box.addEventListener('dragend', () => { if (!drag) return; drag.classList.remove('dragging'); drag = null; done?.(); });
 }
-// Server tabs (Home stays first).
-dragReorder($('#tabs'), '.tab[data-sid]', () => saveTabs());
+
+// ---- tab groups (as in Chrome): a colored chip in front of its tabs; a click collapses them into the chip ----
+// list: [{ id, name, color, folded }], of: { <server id>: <group id> }. Kept with the open tabs; a group lives while it has tabs.
+let tabGroups = { list: [], of: {} };
+try { const g = JSON.parse(localStorage.getItem('tabGroups')); if (Array.isArray(g?.list) && g.of) tabGroups = { list: g.list, of: g.of }; } catch { /* no groups */ }
+const saveTabGroups = () => { try { localStorage.setItem('tabGroups', JSON.stringify(tabGroups)); } catch { /* not remembered */ } };
+const tabGroupOf = sid => tabGroups.list.find(g => g.id === tabGroups.of[sid]);
+const tabGroupIds = g => tabIds().filter(sid => tabGroups.of[sid] === g.id);
+const tabChips = new Map(); // group id -> chip element
+// Puts every group's chip and tabs next to each other (moves only what is out of place) and repaints.
+function layoutTabGroups() {
+  for (const [id, chip] of tabChips) if (!tabGroups.list.some(g => g.id === id)) { chip.remove(); tabChips.delete(id); }
+  for (const g of tabGroups.list) {
+    const tabs = tabGroupIds(g).map(sid => views.get(sid).tabEl);
+    let chip = tabChips.get(g.id);
+    if (!tabs.length) { chip?.remove(); continue; }
+    if (!chip) {
+      chip = el('button', { className: 'tgchip', draggable: true, onclick: () => foldTabGroup(g, !g.folded) }, el('span', { className: 'tgname' }), el('span', { className: 'tgcount' }));
+      chip.dataset.tg = g.id;
+      chip.oncontextmenu = e => { e.preventDefault(); tabGroupMenu(g); };
+      tabChips.set(g.id, chip);
+    }
+    if (chip.nextElementSibling !== tabs[0]) tabs[0].before(chip);
+    let prev = chip;
+    for (const t of tabs) { if (prev.nextElementSibling !== t) prev.after(t); prev = t; }
+  }
+  paintTabGroups();
+}
+function paintTabGroups() {
+  for (const [sid, v] of views) {
+    const g = tabGroupOf(sid);
+    v.tabEl.hidden = !!g?.folded;
+    v.tabEl.classList.toggle('tg', !!g);
+    if (g) v.tabEl.style.setProperty('--tg', g.color);
+  }
+  for (const g of tabGroups.list) {
+    const chip = tabChips.get(g.id), vs = tabGroupIds(g).map(sid => views.get(sid));
+    if (!chip) continue;
+    const bad = vs.filter(v => v.failed).length, rec = vs.some(v => v.tabEl.classList.contains('rec'));
+    chip.style.setProperty('--tg', g.color);
+    chip.querySelector('.tgname').textContent = (g.folded && rec ? '⏺ ' : '') + g.name;
+    chip.querySelector('.tgcount').textContent = g.folded ? vs.length : '';
+    chip.classList.toggle('folded', !!g.folded);
+    chip.classList.toggle('active', !!g.folded && tabGroups.of[shownId] === g.id); // the page on screen is inside
+    chip.classList.toggle('bad', !!g.folded && bad > 0);
+    chip.setAttribute('aria-expanded', String(!g.folded));
+    chip.title = `${g.name}: ${vs.length} tab${vs.length === 1 ? '' : 's'}${bad ? `, ${bad} not connected` : ''}\nClick to ${g.folded ? 'expand' : 'collapse'}, right-click for more` + (g.folded ? '\n\n' + vs.map(v => v.server.name).join('\n') : '');
+  }
+}
+function foldTabGroup(g, on) { g.folded = on; saveTabGroups(); paintTabGroups(); }
+function unfoldTabGroup(sid) { const g = tabGroupOf(sid); if (g?.folded) foldTabGroup(g, false); }
+// Groups left without open tabs are gone, and so is the membership of closed tabs.
+function pruneTabGroups() {
+  const open = new Set(tabIds());
+  for (const sid of Object.keys(tabGroups.of)) if (!open.has(sid)) delete tabGroups.of[sid];
+  const used = new Set(Object.values(tabGroups.of));
+  tabGroups.list = tabGroups.list.filter(g => used.has(g.id));
+  layoutTabGroups();
+  saveTabGroups();
+}
+function setTabGroup(ids, g) { // g: a group, or null to take the tabs out
+  for (const sid of [...ids].reverse()) { // last first: tabs taken out together keep their order
+    const old = tabGroupOf(sid), tab = views.get(sid)?.tabEl;
+    if (g) tabGroups.of[sid] = g.id; else delete tabGroups.of[sid];
+    if (old && old !== g && tab) { const rest = tabGroupIds(old); if (rest.length) views.get(rest.at(-1)).tabEl.after(tab); } // out of the old group's row, right behind it
+  }
+  pruneTabGroups();
+  saveTabs();
+}
+// A random palette color no other tab group has (the two grays aside); all taken: any of them.
+function tabGroupColor() {
+  const all = GROUP_PALETTE.filter(c => hexToHsv(c)[1] > 0.1), free = all.filter(c => !tabGroups.list.some(g => g.color === c));
+  const from = free.length ? free : all;
+  return from[Math.floor(Math.random() * from.length)];
+}
+// New group: name, color and which servers are in it; the ones without a tab get connected. list: the servers to choose from.
+async function newTabGroup({ name = '', color = '', list, ticked }) {
+  const g = { id: crypto.randomUUID(), name, color: color || tabGroupColor(), folded: true };
+  const okBtn = $('#actDlg .actOk');
+  const nameEl = el('input', { value: name, placeholder: 'Group name', maxLength: 40, spellcheck: false,
+    onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); okBtn.click(); } } }); // Enter would press Cancel, the form's first button
+  const boxes = list.map(s => ({ s, box: el('input', { type: 'checkbox', checked: ticked(s), onchange: () => sync() }) }));
+  const picked = () => boxes.filter(b => b.box.checked).map(b => b.s);
+  const sync = () => {
+    const n = picked(), closed = n.filter(s => !views.has(s.id)).length;
+    okBtn.disabled = !n.length;
+    okBtn.textContent = closed ? `Create and connect ${closed}` : 'Create group';
+  };
+  const pick = (label, f) => el('button', { type: 'button', className: 'linkbtn', textContent: label, onclick: () => { for (const b of boxes) b.box.checked = f(b.s); sync(); } });
+  const anyClosed = list.some(s => !views.has(s.id)), anyOpen = list.some(s => views.has(s.id));
+  const done = ask({ title: 'New tab group', ok: 'Create group', body: [
+    el('div', { className: 'tgform' }, nameEl, colorPicker(g.color, c => { if (c) g.color = c; })),
+    el('div', { className: 'tgpick' }, pick('All', () => true), pick('None', () => false), ...(anyClosed && anyOpen ? [pick('Only open tabs', s => views.has(s.id))] : [])),
+    el('div', { className: 'tglist' }, ...boxes.map(({ s, box }) => {
+      const old = tabGroupOf(s.id);
+      return el('label', {}, box, el('span', { textContent: s.name }), el('small', { textContent: !views.has(s.id) ? 'not open' : old ? `now in ${old.name}` : 'open' }));
+    })) ] });
+  sync();
+  nameEl.select(); nameEl.focus();
+  if (!(await done)) return;
+  const chosen = picked();
+  if (!chosen.length) return;
+  g.name = nameEl.value.trim() || 'Group';
+  const cur = shownId;
+  for (const s of chosen) if (!views.has(s.id)) openServer(s); // adds the tab synchronously, then connects
+  show(cur, true);
+  tabGroups.list.push(g);
+  setTabGroup(chosen.map(s => s.id), g);
+}
+const newTabGroupFromTabs = sid => newTabGroup({ list: tabIds().map(id => servers.find(s => s.id === id) || views.get(id).server), ticked: s => (sid ? s.id === sid : !tabGroupOf(s.id)) });
+const serversOfEnv = e => servers.filter(s => envOfServer(s) === e.id).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+const newTabGroupFromEnv = e => newTabGroup({ name: e.name, color: e.color, list: serversOfEnv(e), ticked: () => true });
+async function editTabGroup(g) {
+  let color = g.color;
+  const nameEl = el('input', { value: g.name, maxLength: 40, spellcheck: false, onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); $('#actDlg .actOk').click(); } } });
+  const done = ask({ title: 'Edit tab group', ok: 'Save', body: el('div', { className: 'tgform' }, nameEl, colorPicker(color, c => { if (c) color = c; })) });
+  nameEl.select(); nameEl.focus();
+  if (!(await done)) return;
+  g.name = nameEl.value.trim() || g.name;
+  g.color = color;
+  saveTabGroups(); paintTabGroups();
+}
+async function tabGroupMenu(g) {
+  const ids = tabGroupIds(g), bad = ids.filter(sid => views.get(sid).failed);
+  ({
+    fold: () => foldTabGroup(g, !g.folded),
+    edit: () => editTabGroup(g),
+    reconnect: () => bad.forEach(reconnect),
+    ungroup: () => setTabGroup(ids, null),
+    close: () => closeTabs(ids),
+  })[await api.menu([
+    { id: 'fold', label: g.folded ? 'Expand' : 'Collapse' },
+    { id: 'edit', label: 'Edit name and color…' },
+    { sep: true },
+    { id: 'reconnect', label: `Reconnect failed${bad.length ? ` (${bad.length})` : ''}`, enabled: !!bad.length },
+    { sep: true },
+    { id: 'ungroup', label: 'Ungroup (keep the tabs)' },
+    { id: 'close', label: `Close group (${ids.length} tab${ids.length === 1 ? '' : 's'})` },
+  ])]?.();
+}
+$('#groupTab').onclick = async () => {
+  const list = featureOn('envs') ? envs.list.filter(e => serversOfEnv(e).length) : [];
+  const pick = await api.menu([
+    { id: 'tabs', label: 'New tab group from open tabs…', enabled: tabIds().length > 0 },
+    ...(list.length ? [{ sep: true }, { id: 'h', label: 'New tab group from environment:', enabled: false }] : []),
+    ...list.map(e => ({ id: 'env:' + e.id, label: `${envIcon(e)} ${e.name} (${serversOfEnv(e).length})` })),
+  ]);
+  if (pick === 'tabs') newTabGroupFromTabs();
+  else if (pick?.startsWith('env:')) newTabGroupFromEnv(envById(pick.slice(4)));
+};
+// Drag a tab (Home stays first): next to a grouped tab it joins that group, elsewhere it leaves its own. Drag a chip: the whole group moves.
+{
+  const box = $('#tabs');
+  let drag = null, to; // to: group id the dragged tab lands in ('' = none, undefined = not moved)
+  box.addEventListener('dragstart', e => {
+    drag = e.target.closest?.('.tab[data-sid], .tgchip');
+    to = undefined;
+    if (!drag) return;
+    e.dataTransfer.effectAllowed = 'move';
+    drag.classList.add('dragging');
+  });
+  box.addEventListener('dragover', e => {
+    const over = drag && e.target.closest?.('.tab[data-sid], .tgchip, #treeTab, #groupTab');
+    if (!over || over === drag) return;
+    e.preventDefault();
+    const r = over.getBoundingClientRect(), left = e.clientX < r.left + r.width / 2;
+    const gid = over.dataset.tg || tabGroups.of[over.dataset.sid] || '';
+    const group = g => [tabChips.get(g), ...tabGroupIds({ id: g }).map(sid => views.get(sid).tabEl)];
+    if (drag.dataset.tg) {
+      if (gid === drag.dataset.tg) return;
+      const mine = group(drag.dataset.tg), unit = gid ? group(gid) : [over];
+      if (over.id) $('#treeTab').before(...mine); else if (left) unit[0].before(...mine); else unit.at(-1).after(...mine);
+    } else if (over.id) { $('#treeTab').before(drag); to = ''; }
+    else { // in front of a chip = before the group; behind it = its first tab
+      over[left ? 'before' : 'after'](drag);
+      to = over.dataset.tg && left ? '' : gid;
+    }
+  });
+  box.addEventListener('dragend', () => {
+    if (!drag) return;
+    const sid = drag.dataset.sid;
+    drag.classList.remove('dragging');
+    drag = null;
+    if (sid && to !== undefined) { if (to) tabGroups.of[sid] = to; else delete tabGroups.of[sid]; }
+    pruneTabGroups();
+    saveTabs();
+  });
+}
 
 // Open server tabs (in tab order) are remembered; Settings → General → reopen them at startup.
 const tabIds = () => [...$('#tabs').querySelectorAll('.tab[data-sid]')].map(t => t.dataset.sid);
@@ -280,6 +468,7 @@ function paintReconnect() {
   const n = failedViews().length;
   $('#reconnAll').hidden = !n;
   $('#reconnAll').textContent = `⟳ Reconnect failed (${n})`;
+  paintTabGroups(); // a collapsed group shows it too
 }
 $('#reconnAll').onclick = () => { for (const [sid] of failedViews()) reconnect(sid); };
 // Fresh page in the same tab position; the tab on screen stays on screen.
@@ -291,7 +480,8 @@ function reconnect(sid) {
   views.delete(sid);
   const p = openServer(s); // adds the tab and shows it synchronously, then connects
   next.before(views.get(sid).tabEl);
-  show(cur);
+  layoutTabGroups();
+  show(cur, true);
   saveTabs();
   paintReconnect();
   return p;
@@ -342,18 +532,32 @@ function groupNames() {
   return servers.some(s => !s.group && inEnv(s)) ? [...named, UNGROUPED] : named;
 }
 
-// Side menu "All Servers": a tree of groups -> servers (Settings → General can switch it back to one item). Folded by default.
-const navTreeOn = () => { try { return localStorage.getItem('navMode') !== 'flat'; } catch { return true; } };
+// Side menu "All Servers" (Settings → General): 'tree' = groups -> servers, folded by default, a click connects;
+// 'list' = the same tree, unfolded, a click selects and a double click connects; 'flat' = one item, no tree.
+const navMode = () => { try { const m = localStorage.getItem('navMode'); return ['flat', 'list'].includes(m) ? m : 'tree'; } catch { return 'tree'; } };
 const navBgOn = () => { try { return localStorage.getItem('navBg') !== 'off'; } catch { return true; } }; // tree: server click stays on this page
 let navOpen = false;
 const navOpenGroups = new Set();
+// 'list' starts unfolded, so it remembers what was folded (localStorage navShut; '' = the whole list).
+const navShut = new Set((() => { try { return JSON.parse(localStorage.getItem('navShut')) || []; } catch { return []; } })());
+const navIsOpen = () => (navMode() === 'list' ? !navShut.has('') : navOpen);
+const navGroupOpen = name => (navMode() === 'list' ? !navShut.has(name) : navOpenGroups.has(name));
+function navFold(name) { // a group, or '' for the whole tree
+  const flip = (set, k) => { if (!set.delete(k)) set.add(k); };
+  if (navMode() === 'list') {
+    flip(navShut, name);
+    try { localStorage.setItem('navShut', JSON.stringify([...navShut])); } catch { /* not remembered */ }
+  } else if (name) flip(navOpenGroups, name);
+  else navOpen = !navOpen;
+  renderNavTree();
+}
 // Tree click on a server: open its tab but stay on the page we are on (the tree keeps the focus).
 function openInBackground(s) {
   if (!navBgOn()) return openServer(s);
   if (views.has(s.id)) return toast(`${s.name} is already open`);
   const cur = shownId;
   openServer(s); // shows the new page synchronously, then connects
-  show(cur);
+  show(cur, true);
 }
 // Group clicked in the tree: All Servers page with only that group expanded.
 function openGroupInAll(name) {
@@ -364,23 +568,38 @@ function openGroupInAll(name) {
   $('.content').scrollTop = 0;
 }
 function renderNavTree() {
-  const on = navTreeOn();
+  const mode = navMode(), on = mode !== 'flat', shown = on && navIsOpen();
   $('#navCaret').hidden = !on;
-  $('#navCaret').textContent = navOpen ? '▾' : '▸';
-  $('#navTree').hidden = !on || !navOpen;
-  if (!on || !navOpen) return $('#navTree').replaceChildren();
+  $('#navCaret').textContent = shown ? '▾' : '▸';
+  $('#navTree').hidden = !shown;
+  if (!shown) return $('#navTree').replaceChildren();
+  const srvRow = s => {
+    const acts = mode === 'list' ? {
+      title: `Click: select · Double click: connect (${s.host})`,
+      onclick: () => { selSrv = s.id; paintSrvPanel(); },
+      onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); openServer(s); } },
+    } : {
+      title: `Click: connect in the background · Double click: open and focus (${s.host})`,
+      onclick: e => { if (e.detail < 2) openInBackground(s); },
+    };
+    const b = el('button', { className: 'navitem tsrv', ...acts, ondblclick: () => openServer(s), // open (or just switch to it) and focus
+      oncontextmenu: e => { e.preventDefault(); navServerMenu(s); } },
+      avMark(s.id, 'server'), el('span', { className: 'lbl', textContent: s.name }));
+    b.dataset.sid = s.id;
+    return b;
+  };
   const caret = open => el('span', { className: 'tcaret', textContent: open ? '▾' : '▸' });
   $('#navTree').replaceChildren(...groupNames().flatMap(name => {
     const members = servers.filter(s => groupOf(s) === name && inEnv(s)).sort((a, b) => a.name.localeCompare(b.name));
-    const open = navOpenGroups.has(name);
+    const open = navGroupOpen(name);
     const caretEl = caret(open);
-    caretEl.onclick = e => { e.stopPropagation(); navOpenGroups[open ? 'delete' : 'add'](name); renderNavTree(); };
+    caretEl.onclick = e => { e.stopPropagation(); navFold(name); };
     const row = tintGroup(el('button', { className: 'navitem tgrp', title: `Open group ${name}`, onclick: () => openGroupInAll(name),
       oncontextmenu: e => { e.preventDefault(); navGroupMenu(name, members); } },
       caretEl, el('span', { className: 'lbl', textContent: name }), el('span', { className: 'count lbl', textContent: members.length })), name === UNGROUPED ? '' : name);
-    return [row, ...(open ? members.map(s => el('button', { className: 'navitem tsrv', title: `Click: connect in the background · Double click: open and focus (${s.host})`, onclick: e => { if (e.detail < 2) openInBackground(s); }, ondblclick: () => openServer(s), oncontextmenu: e => { e.preventDefault(); navServerMenu(s); } }, // double click: open (or just switch to it) and focus
-      avMark(s.id, 'server'), el('span', { className: 'lbl', textContent: s.name }))) : [])];
+    return [row, ...(open ? members.map(srvRow) : [])];
   }));
+  paintSelection();
   paintAvail();
 }
 // Right-click in the tree: a server or a group.
@@ -419,7 +638,7 @@ async function refreshNames(list) {
   refreshServers();
 }
 async function navGroupMenu(name, members, inTable = false) {
-  const open = navOpenGroups.has(name), closed = members.filter(s => !views.has(s.id));
+  const open = navGroupOpen(name), closed = members.filter(s => !views.has(s.id));
   const ids = idsOfGroup(name), gm = allMuted(ids);
   const inherit = members.filter(s => s.autoName && canEdit(s));
   const connectAll = async () => {
@@ -429,7 +648,7 @@ async function navGroupMenu(name, members, inTable = false) {
   ({
     open: () => openGroupInAll(name),
     mute: () => setMute(ids, !gm),
-    fold: () => { navOpenGroups[open ? 'delete' : 'add'](name); renderNavTree(); },
+    fold: () => navFold(name),
     connectAll,
     add: () => editServer({ group: name === UNGROUPED ? '' : name }),
     edit: () => editGroup(name),
@@ -450,7 +669,7 @@ async function navGroupMenu(name, members, inTable = false) {
     { id: 'delServers', label: `Delete all servers in ${name}…`, enabled: members.some(canEdit) },
   ])]?.();
 }
-$('#navCaret').onclick = e => { e.stopPropagation(); navOpen = !navOpen; renderNavTree(); };
+$('#navCaret').onclick = e => { e.stopPropagation(); navFold(''); };
 function setMode(mode) {
   homeMode = mode;
   const g = modeGroup();
@@ -491,7 +710,7 @@ function renderNav() {
   $('#scriptsView').hidden = homeMode !== 'scripts';
   $('#bcastView').hidden = homeMode !== 'bcast';
   $('#home .content').classList.toggle('flush', homeMode === 'deploy');
-  $('#home .content').classList.toggle('fill', homeMode === 'scripts' || homeMode === 'bcast');
+  $('#home .content').classList.toggle('fill', ['scripts', 'bcast', 'envs'].includes(homeMode));
   if (homeMode === 'deploy') deploys ||= initDeployments($('#deployView .panel'));
   if (homeMode === 'apps') apps ||= initApplications($('#appsView .panel'));
   if (homeMode === 'scripts') homeScripts().load();
@@ -660,6 +879,7 @@ const dSec = (title, ...items) => el('section', { className: 'dsec' }, el('h6', 
 let selSrv = null; // id of the selected server
 function paintSelection() {
   for (const tr of document.querySelectorAll('#serverRows tr.srow')) tr.classList.toggle('sel', tr.dataset.sid === selSrv);
+  for (const b of document.querySelectorAll('#navTree .tsrv')) b.classList.toggle('active', navMode() === 'list' && b.dataset.sid === selSrv);
 }
 async function paintSrvPanel() {
   const box = $('#srvPanel'), id = selSrv;
@@ -767,6 +987,38 @@ const tiBtn = (n, title, fn, cls = 'icon') => { const b = iconBtn('', title, fn,
 const chev = shut => { const e = el('span', { className: 'caret' }); e.append(tiSvg(shut ? 'chevron-right' : 'chevron-down')); return e; };
 // All Servers view: 'tree' (Option A, details on hover) or 'grid' (every column: IP, tags, …).
 const srvView = () => { try { return localStorage.getItem('srvView') === 'grid' ? 'grid' : 'tree'; } catch { return 'tree'; } };
+// Button + popover to choose which server fields a page shows. views: { <view>: { title, fields: [[key, label, …]], def: [keys] } };
+// each view keeps its own choice (localStorage). The popover lives outside the page, so it stays open while that is redrawn.
+function fieldPicker({ id, key, button, view, changed, views }) {
+  let saved; try { saved = JSON.parse(localStorage.getItem(key)); } catch { /* defaults */ }
+  const sets = Object.fromEntries(Object.entries(views).map(([v, d]) => [v, new Set(Array.isArray(saved?.[v]) ? saved[v] : d.def)]));
+  const pop = el('div', { id, className: 'fieldspop', popover: 'auto' });
+  const save = () => { try { localStorage.setItem(key, JSON.stringify(Object.fromEntries(Object.entries(sets).map(([v, s]) => [v, [...s]])))); } catch { /* not remembered */ } changed(); };
+  const fill = () => {
+    const v = view(), set = sets[v];
+    pop.replaceChildren(el('b', { textContent: views[v].title }),
+      el('label', {}, el('input', { type: 'checkbox', checked: true, disabled: true }), ' Server name'),
+      ...views[v].fields.map(([k, label]) => el('label', {}, el('input', { type: 'checkbox', checked: set.has(k),
+        onchange: e => { if (e.target.checked) set.add(k); else set.delete(k); save(); } }), ' ' + label)),
+      el('button', { type: 'button', className: 'linkbtn', textContent: 'Reset to default', onclick: () => { sets[v] = new Set(views[v].def); save(); fill(); } }));
+  };
+  pop.addEventListener('beforetoggle', e => {
+    if (e.newState !== 'open') return;
+    fill();
+    const r = $(button).getBoundingClientRect();
+    pop.style.top = r.bottom + 4 + 'px';
+    pop.style.right = Math.max(8, innerWidth - r.right) + 'px';
+  });
+  document.body.append(pop);
+  return { pop, has: (v, k) => sets[v].has(k), list: v => [...sets[v]] };
+}
+// All Servers: the table gets the chosen fields as data-f; style.css shows or hides the cells by it.
+const SRV_FIELDS = [['type', 'Type'], ['conn', 'Connection (user@address)'], ['tags', 'Tags'], ['details', 'Details'], ['alerts', 'Alerts'], ['seen', 'Last seen']];
+const srvFields = fieldPicker({ id: 'srvFieldsPop', key: 'srvFields', button: '#srvFields', view: srvView, changed: () => renderServers(), views: {
+  tree: { title: 'Fields in the tree', fields: [['host', 'Address'], ...SRV_FIELDS], def: ['host', 'alerts'] },
+  grid: { title: 'Fields in the table', fields: [['state', 'State'], ...SRV_FIELDS, ['actions', 'Actions']], def: ['state', ...SRV_FIELDS.map(f => f[0]), 'actions'] },
+} });
+$('#srvFields').popoverTargetElement = srvFields.pop;
 // Online / offline counters (painted by paintAvail as checks come in).
 const upDown = list => { const e = el('span', { className: 'updown' }); e.dataset.ud = list.map(s => s.id).join(','); return e; };
 // Drag and drop: servers onto a group / environment / another server; groups onto an environment.
@@ -874,6 +1126,9 @@ function renderServers() {
   const tree = srvView() === 'tree', nested = curEnv === 'all' && !g; // All environments: Environment → Group → Server
   $('#srvTable').classList.toggle('tree', tree);
   $('#srvTable').classList.toggle('nested', nested);
+  const shown = srvFields.list(srvView());
+  $('#srvTable').dataset.f = shown.join(' ');
+  $('#srvTable').classList.toggle('cols', tree && shown.some(f => !['host', 'alerts'].includes(f))); // more than the tree's own: show the titles
   const rows = serverTreeRows(list, { q, g, nested, shut: key => collapsed.has(key), fold: key => { collapsed[collapsed.has(key) ? 'delete' : 'add'](key); saveCollapsed(); renderServers(); } });
   $('#serverRows').replaceChildren(...rows);
   paintAvail();
@@ -974,6 +1229,15 @@ function hexToHsv(hex) {
 function hsvToHex(h, s, v) {
   const f = n => { const k = (n + h / 60) % 6; return v - v * s * Math.max(0, Math.min(k, 4 - k, 1)); };
   return '#' + [f(5), f(3), f(1)].map(x => Math.round(x * 255).toString(16).padStart(2, '0')).join('');
+}
+// A random color no environment or group has: from the palette (its two grays aside), else any other hue.
+function freeColor() {
+  const used = new Set([...envs.list.map(e => e.color), ...Object.values(groupColors)].map(c => String(c || '').toLowerCase()));
+  const free = GROUP_PALETTE.filter(c => hexToHsv(c)[1] > 0.1 && !used.has(c));
+  if (free.length) return free[Math.floor(Math.random() * free.length)];
+  let c;
+  do c = hsvToHex(Math.random() * 360, 0.4 + Math.random() * 0.3, 0.85); while (used.has(c));
+  return c;
 }
 // initial: a group's/environment's current color ('' = none). onChange(hex | '') on every change.
 function colorPicker(initial, onChange, disabled = false) {
@@ -1077,7 +1341,7 @@ async function deleteGroupServers(name, members) {
   await refreshServers();
 }
 // Delete a group (Edit group dialog, All Servers row button and menu): keep its servers (ungrouped) or delete them too.
-async function deleteGroup(name) {
+async function deleteGroup(name, why = '') { // why: shown first, when something else asks for it
   const n = servers.filter(s => s.group === name).length;
   try {
     // Servers in the group: keep them (ungrouped) or delete them with it.
@@ -1085,7 +1349,7 @@ async function deleteGroup(name) {
     const opt = (value, text, checked) => el('label', { className: 'row' }, el('input', { type: 'radio', name: 'gdelMode', value, checked }), ' ' + text);
     const choice = n ? el('div', {}, opt('ungroup', `Keep the servers: move them to ${UNGROUPED}`, true), opt('delete', `Delete the ${members.length} server${members.length === 1 ? '' : 's'} too (saved password and host key included)`, false)) : null;
     if (!await ask({ title: `Delete group "${name}"?`, danger: true, ok: 'Delete group',
-      body: n ? [`The group has ${n} server${n === 1 ? '' : 's'}. What should happen to them?`, choice] : 'The group is empty.' })) return;
+      body: [why, ...(n ? [`The group has ${n} server${n === 1 ? '' : 's'}. What should happen to them?`, choice] : ['The group is empty.'])].filter(Boolean) })) return;
     const del = n && choice.querySelector('input:checked').value === 'delete';
     if (del) for (const s of members) { if (views.has(s.id)) await closeServer(s.id); await api.servers.delete(s.id); }
     await api.groups.delete(name);
@@ -1102,7 +1366,7 @@ $('#srvNewGroup').onclick = () => editGroup('', curEnv !== 'all' && curEnv !== '
 function renderEnvSel() {
   $('#envSel').replaceChildren(el('option', { value: 'all', textContent: '◎ All environments' }),
     ...envs.list.map(e => el('option', { value: e.id, textContent: `${envIcon(e)} ${e.name}` })),
-    el('option', { value: '+', textContent: '＋ New environment…' }));
+    el('option', { value: '+', textContent: '＋ New environment…' }), el('option', { value: 'yaml', textContent: '＋ From cluster YAML…' }));
   $('#envSel').value = curEnv;
   $('#envEditBtn').title = curEnv === 'all' ? 'Environment settings (Local)' : `Settings: ${envById(curEnv)?.name}`;
 }
@@ -1114,7 +1378,7 @@ function setEnv(id) {
   setMode(homeMode);
   paintReconnect(); // the button follows the environment filter
 }
-$('#envSel').onchange = () => { if ($('#envSel').value === '+') { $('#envSel').value = curEnv; editEnv(null); } else setEnv($('#envSel').value); };
+$('#envSel').onchange = () => { if ($('#envSel').value === '+') { $('#envSel').value = curEnv; editEnv(null); } else if ($('#envSel').value === 'yaml') { $('#envSel').value = curEnv; envFromYaml(); } else setEnv($('#envSel').value); };
 $('#envEditBtn').onclick = () => editEnv(curEnv === 'all' ? 'local' : curEnv);
 
 let envEditing = null; // the environment open in #envDlg
@@ -1481,7 +1745,9 @@ function syncBulkPw() {
   $('#bulkForm .bulk-pw').hidden = users.some(u => userText(u) === e.login.value);
 }
 $('#bulkForm').elements.login.oninput = syncBulkPw;
-const envMenu = async x => ({ bulk: () => bulkEdit(x.name, servers.filter(s => envOfServer(s) === x.id)), edit: () => editEnv(x.id) })[await api.menu([
+const envMenu = async x => ({ tabs: () => newTabGroupFromEnv(x), bulk: () => bulkEdit(x.name, servers.filter(s => envOfServer(s) === x.id)), edit: () => editEnv(x.id) })[await api.menu([
+  { id: 'tabs', label: 'Open as a tab group…', enabled: serversOfEnv(x).length > 0 },
+  { sep: true },
   { id: 'bulk', label: 'Edit Environment Servers (bulk)…', enabled: idsOfEnv(x.id).length > 0 },
   { id: 'edit', label: 'Edit environment…' },
 ])]?.();
@@ -1680,9 +1946,9 @@ async function openSettings(focusKey = false) {
     : aiSettings.rdp.installed ? 'FreeRDP is installed (Homebrew).'
     : aiSettings.rdp.brew ? 'Choosing FreeRDP installs it with Homebrew in the background (a few minutes).'
     : 'FreeRDP needs Homebrew (brew.sh), then: brew install freerdp';
-  f.elements.navMode.value = navTreeOn() ? 'tree' : 'flat';
+  f.elements.navMode.value = navMode();
   f.elements.navBg.checked = navBgOn();
-  f.elements.navBg.disabled = !navTreeOn();
+  f.elements.navBg.disabled = navMode() !== 'tree';
   fillAppear(f.elements, appear);
   paintUpdUi();
   f.elements.aiProvider.replaceChildren(...Object.entries(aiSettings.providers)
@@ -2083,6 +2349,7 @@ function recPaint() {
   $('#recAll').hidden = !recs.size;
   $('#recAll').replaceChildren('⏺', el('small', { textContent: 'Rec' }), ` ${recs.size}`);
   for (const v of views.values()) { v.tabEl.classList.toggle('rec', [...recs].some(x => x.v === v)); v.paintRec?.(); }
+  paintTabGroups();
 }
 // Quit / close window with recordings running: cancel it, ask Save / Discard / Cancel, then quit for real.
 let recQuitOk = false;
@@ -2204,6 +2471,7 @@ function makeTerm(host, connId, cwd, serverId, opts = {}) {
   function track(d) {
     if (d === '\r') {
       const cmd = sug.line.trim();
+      if (!scr.on) scr.armed = sug.lost ? screenCmd(cursorLine(), true) : screenCmd(cmd); // a screen that never starts is disarmed by the next Enter
       if (cmd && !sug.lost) {
         if (sug.echoed) pushHist(serverId, cmd);
         else { // Enter beat the echo (paste + Enter, slow link): look at that screen row once it's drawn
@@ -2220,7 +2488,31 @@ function makeTerm(host, connId, cwd, serverId, opts = {}) {
     else { sug.lost = true; return hide(); }                                  // arrows, Tab, other control keys
     setTimeout(refresh); // in case the echo was already drawn before we updated the line
   }
+  // Option (Alt) word editing, as in macOS text fields. xterm.js 6 sends Option+←/→ as ESC[1;3D/C, which shells don't bind
+  // (and ESC b/f fails in vi mode, e.g. zsh with EDITOR=vim), and Option+Backspace as ESC DEL, which plain sh ignores.
+  // So Option+Backspace sends Ctrl-W (every shell and the tty itself), and Option+←/→ count the columns to the word
+  // boundary on the screen and send that many plain ←/→, which work wherever arrows do.
+  function wordKeys(key) {
+    if (key === 'Backspace') return '\x17';
+    const b = term.buffer.active, dir = key === 'ArrowLeft' ? -1 : 1;
+    let top = b.baseY + b.cursorY, bottom = top;
+    while (top > 0 && b.getLine(top)?.isWrapped) top--;               // a long command wraps over several rows
+    while (b.getLine(bottom + 1)?.isWrapped) bottom++;
+    const cells = [];
+    for (let y = top; y <= bottom; y++) {
+      const line = b.getLine(y);
+      for (let x = 0; x < term.cols; x++) { const c = line?.getCell(x); cells.push(!c ? ' ' : c.getWidth() === 0 ? '' : c.getChars() || ' '); }
+    }
+    const n = wordSteps(cells, (b.baseY + b.cursorY - top) * term.cols + b.cursorX, dir);
+    const arrow = '\x1b' + (term.modes.applicationCursorKeysMode ? 'O' : '[') + (dir < 0 ? 'D' : 'C');
+    return arrow.repeat(n);
+  }
   term.attachCustomKeyEventHandler(e => {
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && ['Backspace', 'ArrowLeft', 'ArrowRight'].includes(e.key)
+        && (e.key === 'Backspace' || term.buffer.active.type === 'normal')) { // full-screen apps (vim, less) keep xterm's own keys
+      if (e.type === 'keydown') { e.preventDefault(); const d = wordKeys(e.key); if (d) term.input(d); } // via onData: tracking and Broadcast see it
+      return false;
+    }
     if (sug.box.hidden || e.type !== 'keydown') return true;
     if (e.key === 'Tab') { e.preventDefault(); accept(); return false; }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -2234,6 +2526,21 @@ function makeTerm(host, connId, cwd, serverId, opts = {}) {
   // With no scrollback (alternate screen) xterm turns the wheel into ↑/↓ keys. Under tmux/screen those reach the pane's
   // busy program, which echoes ^[[A^[[B (tmux/screen always set app-cursor mode, so that can't tell them from vim).
   // So the wheel only scrolls our own scrollback or goes to apps that asked for mouse reporting (tmux "mouse on", vim mouse=a).
+  // GNU screen keeps its scrollback to itself on the alternate screen, so neither the wheel nor the scrollbar can reach it.
+  // Started from this terminal, we ignore its switch to the alternate screen (what "termcapinfo xterm* ti@:te@" in
+  // ~/.screenrc does): screen then draws on the normal screen, and lines it scrolls off land in our scrollback.
+  const scr = { armed: false, on: false }; // armed: Enter ran a screen command; on: screen is drawing (until it exits/detaches)
+  const altOnly = ps => ps.length > 0 && ps.every(p => p === 47 || p === 1047 || p === 1049);
+  term.parser.registerCsiHandler({ prefix: '?', final: 'h' }, ps => {
+    if (!scr.armed || !altOnly(ps)) return false;
+    scr.armed = false; scr.on = true;
+    return true; // swallowed: stay on the normal screen
+  });
+  term.parser.registerCsiHandler({ prefix: '?', final: 'l' }, ps => {
+    if (!scr.on || !altOnly(ps)) return false;
+    scr.on = false;
+    return true;
+  });
   term.attachCustomWheelEventHandler(() => term.modes.mouseTrackingMode !== 'none' || term.buffer.active.type === 'normal');
   term.onWriteParsed(() => { if (sug.line) refresh(); }); // re-check after the shell echoes
   term.onScroll(hide);
@@ -2549,7 +2856,19 @@ $('#srvImport').onclick = async () => {
   catch (e) { toast(e.message, true); }
 };
 $('#srvExport').onclick = async () => {
-  try { const f = await api.servers.export(); if (f) toast(`Exported to ${f}`); } catch (e) { toast(e.message, true); }
+  const count = e => servers.filter(s => envOfServer(s) === e.id).length;
+  const list = featureOn('envs') ? envs.list.filter(count) : [];
+  let envId = '';
+  if (list.length) { // everything, or one environment
+    const pick = await api.menu([
+      { id: 'all', label: `Export all your servers (${servers.filter(s => !s.team).length})…`, enabled: servers.some(s => !s.team) },
+      { sep: true }, { id: 'h', label: 'Export one environment:', enabled: false },
+      ...list.map(e => ({ id: 'env:' + e.id, label: `${envIcon(e)} ${e.name} (${count(e)})…` })),
+    ]);
+    if (!pick) return;
+    if (pick !== 'all') envId = pick.slice(4);
+  }
+  try { const f = await api.servers.export(envId); if (f) toast(`Exported to ${f}`); } catch (e) { toast(e.message, true); }
 };
 $('#scriptsManual').onclick = () => api.help.manual('scripting');
 
@@ -2786,6 +3105,7 @@ async function closeServer(serverId) {
   v.dispose();
   views.delete(serverId);
   paintReconnect();
+  pruneTabGroups();
   saveTabs();
   show('home');
 }
@@ -2874,10 +3194,20 @@ async function serverDetails(s) {
   ask({ title: d.s.name, ok: 'Close', body: d.table });
 }
 const copyText = t => navigator.clipboard.writeText(t).then(() => toast(`Copied ${t}`), err => toast(cleanErr(err), true));
+async function closeTabs(list) {
+  const cur = shownId;
+  if (!(await recFinish(list.flatMap(x => views.get(x)?.recs() || []), 'Close tabs'))) return;
+  for (const x of list) await closeServer(x);
+  if (views.has(cur)) show(cur, true);
+}
 async function tabMenu(sid) {
   const v = views.get(sid), s = servers.find(x => x.id === sid) || v.server;
-  const ids = tabIds(), i = ids.indexOf(sid), failed = failedViews().length;
+  const ids = tabIds(), i = ids.indexOf(sid), failed = failedViews().length, tg = tabGroupOf(sid);
   const pick = await api.menu([
+    { id: 'tgNew', label: 'New tab group…' },
+    ...tabGroups.list.filter(g => g !== tg).map(g => ({ id: 'tg:' + g.id, label: `Move to tab group "${g.name}"` })),
+    ...(tg ? [{ id: 'tgOut', label: `Remove from tab group "${tg.name}"` }] : []),
+    { sep: true },
     { id: 'details', label: 'Get server details' },
     { id: 'edit', label: 'Edit Server', enabled: !s.local },
     { id: 'refreshName', label: 'Refresh host name', enabled: !!s.autoName && canEdit(s) },
@@ -2900,13 +3230,10 @@ async function tabMenu(sid) {
     { sep: true },
     { id: 'appearance', label: 'Appearance…' },
   ]);
-  const closeMany = async list => {
-    const cur = shownId;
-    if (!(await recFinish(list.flatMap(x => views.get(x)?.recs() || []), 'Close tabs'))) return;
-    for (const x of list) await closeServer(x);
-    if (views.has(cur)) show(cur);
-  };
+  if (pick?.startsWith('tg:')) return setTabGroup([sid], tabGroups.list.find(g => g.id === pick.slice(3)));
   ({
+    tgNew: () => newTabGroupFromTabs(sid),
+    tgOut: () => setTabGroup([sid], null),
     details: () => serverDetails(s),
     edit: () => editServer(s),
     copyIp: () => copyText(s.host),
@@ -2919,9 +3246,9 @@ async function tabMenu(sid) {
     failed: () => $('#reconnAll').click(),
     recStop: () => recSave(v.recs()),
     close: () => closeServer(sid),
-    all: () => closeMany(ids),
-    others: () => closeMany(ids.filter(x => x !== sid)),
-    right: () => closeMany(ids.slice(i + 1)),
+    all: () => closeTabs(ids),
+    others: () => closeTabs(ids.filter(x => x !== sid)),
+    right: () => closeTabs(ids.slice(i + 1)),
     appearance: async () => { await openSettings(); settingsTab('appearance'); },
   })[pick]?.();
 }
@@ -2941,6 +3268,7 @@ async function openServer(s) {
   tabEl.oncontextmenu = e => { e.preventDefault(); tabMenu(s.id); };
   const v = { root, tabEl, connId: null, panel: 'files', server: s, failed: false };
   views.set(s.id, v);
+  layoutTabGroups();
   saveTabs();
 
   q('.sname').textContent = s.name;
@@ -2987,6 +3315,7 @@ async function openServer(s) {
     if (name === 'stats') loadStats(); // measure every time the tab is opened
     if (name === 'inv') v.invOpen?.(); // loads the current section the first time
     if (name === 'sapps') v.paintApps?.();
+    if (name === 'docker') loadDocker(); // list every time the tab is opened
   }
   root.querySelectorAll('.srvbody > .side .navitem[data-panel]').forEach(b => (b.onclick = () => pickPanel(b.dataset.panel)));
   root.querySelectorAll('.lsplit').forEach(b => (b.onclick = () => { v.lsplit = v.lsplit === b.dataset.split ? null : b.dataset.split; pickPanel('logs'); }));
@@ -4209,6 +4538,96 @@ async function openServer(s) {
   };
 
   // ---- lifecycle ----
+  // ---- Docker tab (feature 'docker'): containers, running first; CPU / memory from docker stats; Logs / Shell open a terminal ----
+  q('.navitem[data-panel="docker"]').hidden = !featureOn('docker') || !!s.local;
+  const dk = { list: [], stats: {}, sudo: false, busy: false, statsBusy: false, err: '', timer: null, restarting: new Set() };
+  async function loadDocker() {
+    if (!v.connId || dk.busy) return;
+    dk.busy = true;
+    q('.dkReload').disabled = true;
+    q('.dkTime').textContent = 'listing…';
+    try {
+      const r = await api.docker.list(v.connId);
+      Object.assign(dk, { list: r.containers, sudo: r.sudo, err: '', statsBusy: r.containers.some(c => c.state === 'running') });
+      paintDocker();
+      q('.dkTime').textContent = 'listed ' + new Date().toLocaleTimeString();
+      if (dk.statsBusy) { // docker stats takes ~2 s: the list shows first, the numbers follow
+        dk.stats = await api.docker.stats(v.connId, dk.sudo).catch(() => dk.stats);
+        dk.statsBusy = false;
+        paintDocker();
+      }
+    } catch (err) {
+      Object.assign(dk, { list: [], stats: {}, err: cleanErr(err), statsBusy: false });
+      q('.dkTime').textContent = '';
+      paintDocker();
+    } finally {
+      dk.busy = false;
+      q('.dkReload').disabled = false;
+    }
+  }
+  function paintDocker() {
+    const f = q('.dkFilter').value.trim().toLowerCase(), all = q('.dkAll').checked;
+    const running = dk.list.filter(c => c.state === 'running').length;
+    const rows = dk.list.filter(c => (all || c.state === 'running') && (!f || [c.name, c.image, c.status, c.ports].some(x => x.toLowerCase().includes(f))));
+    q('.dksum').textContent = dk.err || !dk.list.length ? '' : `${running} running · ${dk.list.length - running} stopped${dk.sudo ? ' · listed with sudo' : ''}`;
+    q('.dkmsg').textContent = dk.err || (!dk.list.length ? (dk.busy ? '' : 'No containers on this server.')
+      : !rows.length ? (f ? 'No container matches the filter.' : 'No running containers. Tick Show stopped to see the others.') : '');
+    q('.dkmsg').classList.toggle('dkerr', !!dk.err);
+    q('.dktable').hidden = !rows.length;
+    const num = (v, txt) => [el('span', { className: 'mono pv' + (v >= 80 ? ' hotv' : ''), textContent: txt }), bar(v)];
+    q('.dkRows').replaceChildren(...rows.map(c => {
+      const st = dk.stats[c.name], run = c.state === 'running';
+      const none = el('span', { className: 'muted', textContent: run && dk.statsBusy ? '…' : '—' });
+      return el('tr', { className: run ? '' : 'dkoff', title: [`ID ${c.id}`, `Image ${c.image}`, c.command && `Command ${c.command}`, c.created && `Created ${c.created}`, c.portsFull && `Ports ${c.portsFull}`].filter(Boolean).join('\n') },
+        el('td', { className: 'pname' }, el('span', { className: 'dkdot ' + c.state, title: c.state }), el('b', { textContent: c.name }), el('span', { className: 'muted puser', textContent: c.image })),
+        el('td', {}, c.status.replace(/\s*\((?:healthy|unhealthy|health: starting)\)/, ''), c.health ? el('span', { className: 'badge dkh ' + c.health, textContent: c.health }) : null),
+        el('td', { className: 'mono dkports', textContent: c.ports || '—' }),
+        el('td', { className: 'pcell' }, ...(run && st?.cpu != null ? num(st.cpu, st.cpu.toFixed(1) + '%') : [none])),
+        el('td', { className: 'pcell mem', title: st?.usage || '' }, ...(run && st?.mem != null ? num(st.mem, `${st.usage.split(' / ')[0]} · ${st.mem.toFixed(1)}%`) : [none.cloneNode(true)])),
+        el('td', { className: 'r dkact' },
+          iconBtn('≡ Logs', `Follow ${c.name}'s logs in a new terminal session`, () => dockTerm('logs', c), 'sm'),
+          run ? iconBtn('›_ Shell', `Open a shell inside ${c.name} in a new terminal session`, () => dockTerm('shell', c), 'sm') : null,
+          Object.assign(iconBtn(dk.restarting.has(c.name) ? 'Restarting…' : '⟳ Restart', run ? `Restart ${c.name}` : `Start ${c.name} (docker restart)`, () => dockRestart(c), 'sm'), { disabled: dk.restarting.has(c.name) })));
+    }));
+  }
+  async function dockRestart(c) {
+    const run = c.state === 'running';
+    const okd = await ask({
+      title: `Are you sure you want to ${run ? 'restart' : 'start'} ${c.name}?`, ok: run ? 'Yes, restart' : 'Yes, start', danger: run,
+      body: [el('p', { className: 'hint', textContent: run
+        ? `Stops ${c.name} (${c.image}) and starts it again. Whatever it serves is down for a few seconds.`
+        : `${c.name} is ${c.state}: restarting starts it.` })],
+    });
+    if (!okd) return;
+    dk.restarting.add(c.name);
+    paintDocker();
+    try {
+      await api.docker.action(v.connId, 'restart', c.name, dk.sudo);
+      toast(`Restarted ${c.name}`);
+    } catch (err) { toast(`Restart ${c.name}: ${cleanErr(err)}`, true); }
+    finally { dk.restarting.delete(c.name); }
+    loadDocker();
+  }
+  async function dockTerm(kind, c) {
+    let cmd;
+    try { cmd = termCmd(kind, c.name, dk.sudo); } catch (e) { return toast(cleanErr(e), true); }
+    const sess = newSession(); // before pickPanel, so it doesn't open an empty session of its own
+    if (!sess) return;
+    sess.title = `🐳 ${c.name}${kind === 'logs' ? ' · logs' : ''}`;
+    sess.tabEl.querySelector('.ttitle').textContent = sess.title;
+    pickPanel('term');
+    await sess.t.run(cmd + '\r');
+    sess.t.term.focus();
+  }
+  q('.dkReload').onclick = loadDocker;
+  q('.dkFilter').oninput = paintDocker;
+  q('.dkAll').onchange = paintDocker;
+  q('.dkAuto').onchange = () => {
+    clearInterval(dk.timer);
+    const ms = Number(q('.dkAuto').value);
+    dk.timer = ms ? setInterval(() => { if (v.panel === 'docker' && !root.hidden) loadDocker(); }, ms) : null;
+  };
+
   v.onShow = () => { requestAnimationFrame(syncHist); if (v.panel === 'term') active?.t.term.focus(); };
   v.disconnected = msg => {
     v.connId = null;
@@ -4223,6 +4642,7 @@ async function openServer(s) {
     alertState.delete(s.id);
     clearInterval(statsTimer);
     clearInterval(invTimer);
+    clearInterval(dk.timer);
     stopTail();
     sideTerm?.dispose();
     for (const x of [...sessions]) closeSession(x);
@@ -4318,7 +4738,7 @@ async function openServer(s) {
   v.syncHist = syncHist;
 
   pickPanel(s.local ? 'term' : defaultPanel());
-  show(s.id);
+  show(s.id, true);
   try {
     v.connId = await api.ssh.connect(s.id);
   } catch (e) {
@@ -4346,13 +4766,14 @@ setInterval(() => {
 
 loadAcct().then(refreshServers).then(() => {
   bcastRestore();
-  if (!restoreTabsOn()) return;
+  if (!restoreTabsOn()) return pruneTabGroups();
   let ids = [];
   try { ids = JSON.parse(localStorage.getItem('openTabs')) || []; } catch { /* nothing to reopen */ }
   for (const sid of ids) {
     const s = sid === LOCAL ? LOCAL_SERVER : servers.find(x => x.id === sid);
     if (s) openServer(s);
   }
+  pruneTabGroups();
   show('home');
 });
 
@@ -4424,19 +4845,40 @@ async function moveGroup(g, envId) {
 }
 // Environments page state: cards start folded; groups inside start open.
 // (iconBtn stops the click, so header buttons don't also fold the card.)
-// Column widths of the Environments page: null = automatic (fits the names), else px set by dragging a separator.
+// Column widths of the Environments page: null = automatic (fits the names, the servers get the rest), else the share of the row (0-1) set by dragging a separator,
+// so the columns grow and shrink with the window. Values over 1 are px saved by older versions.
 const envColW = (() => { try { const w = JSON.parse(localStorage.getItem('envColW')); return Array.isArray(w) ? w : [null, null]; } catch { return [null, null]; } })();
-const envColsTpl = () => `${envColW[0] ? envColW[0] + 'px' : 'minmax(150px, max-content)'} ${envColW[1] ? envColW[1] + 'px' : 'minmax(150px, max-content)'} minmax(0, 1fr)`;
+const envColsTpl = () => {
+  const full = $('#envsList').clientWidth || 1000;
+  envColW.forEach((w, i) => { if (w > 1) envColW[i] = Math.min(0.4, w / full); });
+  return [...envColW.slice(0, 2).map(w => (w ? `minmax(120px, ${(w * 100).toFixed(2)}%)` : 'fit-content(30%)')), 'minmax(0, 1fr)'].join(' ');
+};
 function envColResize(ev, i) {
   ev.preventDefault(); ev.stopPropagation();
   const wrap = ev.target.closest('.envcols'), x0 = ev.clientX, w0 = ev.target.parentElement.getBoundingClientRect().width;
   const save = () => { try { localStorage.setItem('envColW', JSON.stringify(envColW)); } catch { /* not remembered */ } };
-  const move = m => { envColW[i] = Math.max(120, Math.round(w0 + m.clientX - x0)); wrap.style.gridTemplateColumns = envColsTpl(); };
+  const move = m => { envColW[i] = Math.min(0.4, Math.max(120, w0 + m.clientX - x0) / wrap.clientWidth); wrap.style.gridTemplateColumns = envColsTpl(); };
   const up = () => { document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up); document.body.classList.remove('resizing'); save(); };
   document.body.classList.add('resizing');
   document.addEventListener('mousemove', move); document.addEventListener('mouseup', up);
 }
 const envUi = { selEnv: null, selGroup: null, q: '', sort: '', view: (() => { try { return localStorage.getItem('envSrvView') === 'grid' ? 'grid' : 'list'; } catch { return 'list'; } })() };
+// Which server fields the page shows, per view (the name always). List: key, title, column width, what to show.
+// Grid: key, title and the cell's place in serverRow.
+const ENV_LIST_FIELDS = [
+  ['host', 'Address', 'minmax(95px, 1.1fr)', s => [s.host]],
+  ['user', 'User', 'minmax(60px, .8fr)', s => [s.username || '—'], s => (s.userLabel ? `Saved user: ${s.userLabel}` : s.username)],
+  ['type', 'Type', '48px', s => [typeOf(s).toUpperCase()]],
+  ['os', 'OS', 'minmax(60px, .7fr)', s => [osKey(s) === 'unknown' ? '—' : OS_TAG[osKey(s)] || osKey(s)], s => s.osInfo],
+  ['tags', 'Tags', 'minmax(60px, 1fr)', s => tagsOf(s).map(t => el('span', { className: 'tag', textContent: t })), s => tagsOf(s).join(', ')],
+  ['details', 'Details', 'minmax(0, 1.8fr)', s => [s.details || '']],
+  ['seen', 'Last seen', 'minmax(70px, .8fr)', s => [ago(s.lastSeen)]],
+];
+const ENV_GRID_FIELDS = [['state', 'State', 0], ['type', 'Type', 2], ['conn', 'Connection', 3], ['tags', 'Tags', 4], ['details', 'Details', 5], ['alerts', 'Alerts', 6], ['seen', 'Last seen', 7], ['actions', 'Actions', 8]];
+const envFields = fieldPicker({ id: 'envFieldsPop', key: 'envFields', button: '#envFieldsBtn', view: () => envUi.view, changed: () => renderEnvPage(), views: {
+  list: { title: 'Fields in the list', fields: ENV_LIST_FIELDS, def: ['host', 'details'] },
+  grid: { title: 'Fields in the grid', fields: ENV_GRID_FIELDS, def: ENV_GRID_FIELDS.map(f => f[0]) },
+} });
 function renderEnvPage() {
   $('#envsBadge').textContent = `${envs.list.length}`;
   const allGroups = [...new Set([...savedGroups, ...servers.map(s => s.group).filter(Boolean)])].sort((a, b) => a.localeCompare(b));
@@ -4475,7 +4917,7 @@ function renderEnvPage() {
       acts(muteBtn(idsOfEnv(x.id), `all servers in ${x.name}`),
         iconBtn('✎', 'Edit environment (name, description, color, parameters)', () => editEnv(x.id)),
         ...(!x.builtin ? [iconBtn('🗑', 'Delete environment', () => deleteEnv(x), 'icon danger')] : []))],
-      () => { envUi.selEnv = x.id; envUi.selGroup = null; renderEnvPage(); }, `${names.length} groups · ${total} servers`);
+      () => { envUi.selEnv = x.id; envUi.selGroup = null; renderEnvPage(); }, `${x.name}: ${names.length} groups · ${total} servers`);
     dropZone(row, x.id, null); // drop a group (or a server) here to move it to this environment
     row.oncontextmenu = ev => { ev.preventDefault(); envMenu(x); };
     return row;
@@ -4487,7 +4929,7 @@ function renderEnvPage() {
       el('small', { className: 'cnt', textContent: String(inGroup(n).length) }),
       el('span', { className: 'chev', textContent: '›' }),
       acts(muteBtn(idsOfGroup(n), `all servers in ${n}`), iconBtn('✎', `Edit group ${n}`, () => editGroup(n)), iconBtn('🗑', `Delete group ${n}`, () => deleteGroup(n), 'icon danger'))],
-      () => { envUi.selGroup = n; renderEnvPage(); }, e.id === 'team' ? '' : 'Drag onto an environment to move this group');
+      () => { envUi.selGroup = n; renderEnvPage(); }, e.id === 'team' ? n : `${n}: drag onto an environment to move this group`);
     tintGroup(row, n);
     if (e.id !== 'team') drag(row, { grp: n, env: e.id });
     dropZone(row, e.id, n); // drop a server here to put it in this group
@@ -4503,42 +4945,93 @@ function renderEnvPage() {
   const list = (g == null ? [] : inGroup(g)).filter(x => !q || has(e.name) || has(g) || srvMatch(x)).sort((a, b) => b.starred - a.starred || a.name.localeCompare(b.name));
   const gname = g === UNG ? 'Ungrouped' : g;
   const grid = envUi.view === 'grid';
+  const shown = ENV_LIST_FIELDS.filter(f => envFields.has('list', f[0])), cells = [1, ...ENV_GRID_FIELDS.filter(f => envFields.has('grid', f[0])).map(f => f[2])].sort((a, b) => a - b);
+  const tpl = ['8px', 'minmax(76px, 1.4fr)', ...shown.map(f => f[2])].join(' ');
   const col3 = !list.length ? [el('p', { className: 'muted pad', textContent: g == null ? 'Select a group.' : 'No servers.' })]
     : grid ? [el('div', { className: 'gridwrap' }, el('table', { className: 'grid envsrvtbl' },
-      el('thead', {}, el('tr', {}, ...['State', 'Server', 'Type', 'Connection', 'Tags', 'Details', 'Alerts', 'Last seen', 'Actions'].map(h => el('th', { className: h === 'State' ? 'state' : h === 'Actions' ? 'r' : '', textContent: h })))),
-      el('tbody', {}, ...list.map(x => { const tr = serverRow(x); tr.onclick = null; return tr; }))))]
-    : list.map(x => {
-      const row = item('srvit', [avMark(x.id, 'server'), el('span', { className: 'g', textContent: x.name }), el('small', { className: 'ip mono', textContent: x.host }),
+      el('thead', {}, el('tr', {}, ...['State', 'Server', 'Type', 'Connection', 'Tags', 'Details', 'Alerts', 'Last seen', 'Actions'].filter((_, i) => cells.includes(i)).map(h => el('th', { className: h === 'State' ? 'state' : h === 'Actions' ? 'r' : '', textContent: h })))),
+      el('tbody', {}, ...list.map(x => { const tr = serverRow(x); tr.onclick = null; tr.replaceChildren(...[...tr.children].filter((_, i) => cells.includes(i))); return tr; }))))]
+    : [el('div', { className: 'fldhd', style: `grid-template-columns: ${tpl}` }, el('span'), ...['Server', ...shown.map(f => f[1])].map(t => el('span', { textContent: t }))), ...list.map(x => {
+      const row = item('srvit', [avMark(x.id, 'server'), el('span', { className: 'g', textContent: x.name }),
+        ...shown.map(([k, , , show, tip]) => { const kids = show(x); return el('small', { className: 'fld' + (k === 'host' ? ' mono' : ''), title: (tip ? tip(x) : kids[0]) || '' }, ...kids); }),
         acts(muteBtn([x.id], x.name), iconBtn('✎', canEdit(x) ? 'Edit' : 'Your login for this team server', () => editServer(x)),
-          iconBtn('▶', 'Connect', () => connectServer(x)))], null, 'Double-click to connect');
+          iconBtn('▶', 'Connect', () => connectServer(x)))], null, `${x.name} (${x.host}): double-click to connect`);
       row.ondblclick = () => (views.has(x.id) ? show(x.id) : openInBackground(x));
       if (canEdit(x) && !x.team) drag(row, { srv: x });
+      row.style.gridTemplateColumns = tpl;
       return row;
-    });
+    })];
+  const fieldsBtn = tiBtn('columns', 'Choose the fields to show', () => {});
+  fieldsBtn.id = 'envFieldsBtn';
+  fieldsBtn.popoverTargetElement = envFields.pop;
   const viewBtn = (k, label, title) => el('button', { type: 'button', className: 'icon' + (envUi.view === k ? ' on' : ''), textContent: label, title,
     onclick: () => { envUi.view = k; try { localStorage.setItem('envSrvView', k); } catch { /* not remembered */ } renderEnvPage(); } });
   const hd = (text, ...btns) => el('div', { className: 'hd' }, el('span', { textContent: text }), el('span', { className: 'ab' }, ...btns));
   const sep = i => el('div', { className: 'sep', title: 'Drag to resize · double-click for automatic width', onmousedown: ev => envColResize(ev, i),
     ondblclick: ev => { envColW[i] = null; ev.target.closest('.envcols').style.gridTemplateColumns = envColsTpl(); try { localStorage.setItem('envColW', JSON.stringify(envColW)); } catch { /* ignore */ } } });
+  const body = (key, kids) => { const b = el('div', { className: 'colbody' }, ...kids); b.dataset.key = key; return b; }; // scrolls on its own
   const wrap = el('div', { className: 'envcols' },
-    el('div', { className: 'col' }, hd('Environments', iconBtn('＋', 'New environment', () => editEnv(null))), ...col1, sep(0)),
-    el('div', { className: 'col' }, hd(`Groups in ${e.name}`, ...(e.id === 'team' ? [] : [addGroupBtn(`Add a group to ${e.name}`, () => editGroup('', e.id))])), ...col2, sep(1)),
-    el('div', { className: 'col' }, hd(g == null ? 'Servers' : `Servers in ${gname}`, viewBtn('list', '☰', 'List'), viewBtn('grid', '▦', 'Grid with all the details')), ...col3));
+    el('div', { className: 'col' }, hd('Environments', iconBtn('＋', 'New environment', () => editEnv(null))), body('envs', col1), sep(0)),
+    el('div', { className: 'col' }, hd('Groups', ...(e.id === 'team' ? [] : [addGroupBtn(`Add a group to ${e.name}`, () => editGroup('', e.id))])), body(`groups ${e.id}`, col2), sep(1)),
+    el('div', { className: 'col' }, hd(g == null ? 'Servers' : `Servers in ${gname}`, fieldsBtn, viewBtn('list', '☰', 'List'), viewBtn('grid', '▦', 'Grid with all the details')), body(`servers ${e.id} ${g}`, col3)));
   wrap.style.gridTemplateColumns = envColsTpl();
+  const was = new Map([...document.querySelectorAll('#envsList .colbody')].map(b => [b.dataset.key, b.scrollTop]));
   $('#envsList').replaceChildren(wrap);
+  for (const b of wrap.querySelectorAll('.colbody')) b.scrollTop = was.get(b.dataset.key) || 0; // a click redraws: stay where you were
 }
 // Row action buttons sit just right of the row's end (after its › arrow), over the next column, with a solid
 // background so the text under them doesn't show through. They stay while the mouse is anywhere in the row.
+// Placed on the window (position: fixed), since the columns scroll and would cut them.
 $('#envsList').addEventListener('mouseover', ev => {
   const row = ev.target.closest?.('.it'), bar = row?.querySelector('.iacts');
   if (!bar) return;
   const r = row.getBoundingClientRect(), box = row.closest('.envcols').getBoundingClientRect();
   const w = bar.offsetWidth || bar.children.length * 26 + 6;
-  bar.style.left = Math.max(4, Math.min(r.right + 4, box.right - w - 6) - r.left) + 'px';
+  bar.style.left = Math.max(r.left + 4, Math.min(r.right + 4, box.right - w - 6)) + 'px';
+  bar.style.top = r.top + 3 + 'px';
 });
 $('#envsQ').oninput = e => { envUi.q = e.target.value.trim().toLowerCase(); renderEnvPage(); };
 $('#envsSort').onchange = e => { envUi.sort = e.target.value; renderEnvPage(); };
 $('#envsNew').onclick = () => editEnv(null);
+$('#envsYaml').onclick = () => envFromYaml();
+// New environment from a cluster YAML: link or file -> which saved user logs in -> preview (the cluster name can be changed) -> create.
+async function envFromYaml() {
+  const enterOk = e => { if (e.key === 'Enter') { e.preventDefault(); $('#actDlg .actOk').click(); } }; // the form's first button is Cancel
+  const src = el('input', { className: 'mono', placeholder: 'https://…/vast100.yaml  or  /path/vast100.yaml', spellcheck: false, onkeydown: enterOk });
+  const pick = el('button', { type: 'button', textContent: 'Choose file…', onclick: async () => { const p = await api.envs.yamlPick(); if (p) src.value = p; } });
+  let plan = null;
+  while (!plan) { // a bad link or file: say why and ask again, keeping what was typed
+    if (!(await ask({ title: 'New environment from a cluster YAML', ok: 'Read file', body: ['Link to the file, or a file on this computer:', el('div', { className: 'yamlsrc' }, src, pick)] }))) return;
+    try { plan = await api.envs.yamlRead(src.value); } catch (e) { toast(cleanErr(e), true); }
+  }
+  if (plan.exists) return toast(`An environment named "${plan.env}" already exists`, true);
+  // Deleting an environment keeps its servers (in Local), so a second import finds the group still in use: clear it here.
+  const used = () => servers.some(s => s.group === plan.env);
+  if (used()) { await deleteGroup(plan.env, `The new servers go into a group named "${plan.env}", and it still has servers from before.`); if (used()) return; }
+  const pickUser = el('select', {}, el('option', { value: '', textContent: 'No, set the login later' }), ...users.map(x => el('option', { value: x.id, textContent: userText(x) })));
+  if (users.length && !(await ask({ title: 'Use an existing user?', ok: 'Continue', body: [`All the servers of ${plan.env} will log in with it:`, el('div', { className: 'yamlsrc' }, pickUser)] }))) return;
+  const cluster = el('input', { className: 'mono', value: plan.cluster, spellcheck: false, onkeydown: enterOk });
+  const nameOf = n => cluster.value.trim() + n.suffix;
+  const hostOf = n => n.host || cluster.value.replace(/[^a-z0-9.-]+/gi, '-').replace(/^[.-]+|[.-]+$/g, ''); // the cluster itself: its name
+  const rows = el('tbody');
+  const paint = () => rows.replaceChildren(...plan.nodes.map(n => el('tr', {}, el('td', {}, el('b', { textContent: nameOf(n) })), el('td', { className: 'mono', textContent: hostOf(n) }), el('td', { className: 'muted', textContent: n.details }))));
+  cluster.oninput = paint;
+  paint();
+  const u = users.find(x => x.id === pickUser.value);
+  if (!(await ask({ title: `Create environment ${plan.env}?`, ok: `Create ${plan.nodes.length} server${plan.nodes.length > 1 ? 's' : ''}`, body: [
+    el('label', { className: 'yamlname' }, 'Cluster name (start of every server name)', cluster),
+    el('div', { className: 'yamlrows' }, el('table', { className: 'grid' }, rows)),
+    el('p', { className: 'hint', textContent: u ? `Login: saved user "${u.label}"${u.hasPassword || u.keyPath ? '' : ' (it has no password or key yet)'}.` : 'Login: none yet. Set it in each server, or select them all and edit.' }),
+    plan.skipped.length ? el('p', { className: 'hint yamlskip', textContent: `Skipped: ${plan.skipped.join(', ')}` }) : '',
+  ].filter(Boolean) }))) return;
+  try {
+    const id = await api.envs.yamlImport({ env: plan.env, color: freeColor(), userId: pickUser.value, servers: plan.nodes.map(n => ({ name: nameOf(n), host: hostOf(n), details: n.details })) });
+    await refreshServers();
+    homeMode = 'all';
+    setEnv(id); // show the new servers
+    toast(`Created ${plan.env} with ${plan.nodes.length} servers`);
+  } catch (e) { toast(cleanErr(e), true); }
+}
 $('#envsNewGroup').onclick = () => editGroup('', envUi.selEnv && envUi.selEnv !== 'team' ? envUi.selEnv : '');
 
 // ================= footer: account (left) =================
@@ -4560,6 +5053,7 @@ paintAcct();
 // Add a feature: put it here and tag its element data-feature="<id>"; off = hidden. Default is `on`.
 const FEATURES = [
   { id: 'envs', label: 'Environments page', desc: 'Side menu → Environments: manage environments, groups and servers.', on: true },
+  { id: 'docker', label: 'Docker', desc: 'Server page → Docker: the server\'s containers, their CPU / memory, logs and a shell.', on: true },
   { id: 'apps', label: 'Applications', desc: 'Define applications, bind to servers, health checks, app logs & alerts', on: false },
 ];
 const flagState = () => { try { return JSON.parse(localStorage.getItem('featureFlags')) || {}; } catch { return {}; } };
@@ -4579,6 +5073,7 @@ function applyFeatures() {
   if (!featureOn('apps') && homeMode === 'apps') setMode('all');
   api.apps?.setEnabled(featureOn('apps'));
   for (const v of views.values()) { const b = v.root.querySelector('.navitem[data-panel="sapps"]'); if (b) b.hidden = !featureOn('apps') || !!v.server.local; }
+  for (const v of views.values()) { const b = v.root.querySelector('.navitem[data-panel="docker"]'); if (b) b.hidden = !featureOn('docker') || !!v.server.local; }
 }
 function renderFlags() {
   $('#flagsList').replaceChildren(...FEATURES.map(f => {
