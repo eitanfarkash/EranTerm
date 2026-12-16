@@ -10,7 +10,7 @@ contextBridge.exposeInMainWorld('api', {
     list: () => ipcRenderer.invoke('servers:list'),
     save: s => ipcRenderer.invoke('servers:save', s),
     import: () => ipcRenderer.invoke('servers:import'),
-    export: () => ipcRenderer.invoke('servers:export'),
+    export: envId => ipcRenderer.invoke('servers:export', envId), // none: all your own servers
     delete: id => ipcRenderer.invoke('servers:delete', id),
     setLogPaths: (id, paths) => ipcRenderer.invoke('servers:setLogPaths', id, paths),
     setAlerts: (id, alerts) => ipcRenderer.invoke('servers:setAlerts', id, alerts),
@@ -45,6 +45,9 @@ contextBridge.exposeInMainWorld('api', {
     list: () => ipcRenderer.invoke('envs:list'), // { list: [{ id, key, name, color, shared, builtin, readOnly, vars }], groups: { name: envId } }
     save: env => ipcRenderer.invoke('envs:save', env), // returns the id
     delete: id => ipcRenderer.invoke('envs:delete', id),
+    yamlPick: () => ipcRenderer.invoke('envs:yamlPick'), // path, or '' when canceled
+    yamlRead: src => ipcRenderer.invoke('envs:yamlRead', src), // link or path -> { env, cluster, nodes, skipped, exists, username, savedUser }
+    yamlImport: plan => ipcRenderer.invoke('envs:yamlImport', plan), // returns the environment's id
   },
   account: {
     get: () => ipcRenderer.invoke('account:get'),
@@ -117,6 +120,11 @@ contextBridge.exposeInMainWorld('api', {
     onClosed: on('ssh:closed'),
     onConnClosed: on('ssh:connClosed'),
     onHostKeyReplaced: on('ssh:hostKeyReplaced'),
+  },
+  docker: {
+    list: connId => ipcRenderer.invoke('docker:list', connId),
+    stats: (connId, sudo) => ipcRenderer.invoke('docker:stats', connId, sudo),
+    action: (connId, action, name, sudo) => ipcRenderer.invoke('docker:action', connId, action, name, sudo),
   },
   maint: {
     dropCaches: connId => ipcRenderer.invoke('maint:dropCaches', connId),
