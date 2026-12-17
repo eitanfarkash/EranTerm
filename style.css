@@ -1802,3 +1802,30 @@ dialog.apps-pick label.bcitem b { font-weight: 500; }
 .apps-osb, .apps-osb.all { color: #3ecf8e; background: #3ecf8e22; }
 .apps-dd > summary { color: #3ecf8e; background: #3ecf8e1a; border-color: #3ecf8e66; }
 .apps-dd > summary::after { color: #3ecf8e; }
+
+/* Settings → Account → See current backup */
+#backupDlg { width: min(720px, 92vw); }
+.acctwho { display: flex; align-items: center; gap: 10px; } .acctwho button { margin-left: auto; }
+#backupDlg .bkq { width: 100%; margin-bottom: 8px; }
+#backupDlg .bkbody { max-height: 55vh; overflow: auto; }
+#backupDlg .srow td.r { width: 1%; }
+#backupDlg h4 { margin: 4px 0 6px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.bkset { max-height: 60vh; overflow: auto; }
+.bkchips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+.bkchip { background: var(--panel2); border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; font-size: 12px; color: var(--muted); }
+.bkchip b { color: var(--fg); }
+.bkkv { display: grid; grid-template-columns: max-content 1fr; gap: 0; margin: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; font-size: 12.5px; }
+.bkkv dt, .bkkv dd { margin: 0; padding: 5px 10px; border-top: 1px solid var(--line); }
+.bkkv dt:first-of-type, .bkkv dt:first-of-type + dd { border-top: 0; }
+.bkkv dt { color: var(--muted); background: var(--panel2); }
+.pill { font-size: 11px; font-weight: 600; border-radius: 4px; padding: 0 6px; }
+.pill.on { color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, transparent); }
+.pill.off { color: var(--muted); background: var(--panel2); }
+
+/* Settings → Keep alive: everything below the switch greys out when it is off */
+#kaDeps.kaoff { opacity: .45; pointer-events: none; }
+.kawarn { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 8px; border-left: 3px solid var(--warn);
+  background: color-mix(in srgb, var(--warn) 10%, var(--panel2)); }
+#actDlg label.kaagain { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 12.5px; color: var(--muted); }
+#actDlg label.kaagain input { width: auto; margin: 0; }
+.kadis { margin-left: 8px; font-size: 11px; font-weight: 600; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 6px; }

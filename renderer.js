@@ -823,7 +823,7 @@ api.settings.get().then(s => { availNotify = s.avail; });
 function onAvail(next) {
   for (const [id, a] of Object.entries(next)) {
     const was = avail[id]?.server;
-    if (!was || was === a.server) continue; // first check or no change: stay quiet
+    if (!was || was === a.server || a.byLogin) continue; // first check, no change, or your own connect (you saw the result): stay quiet
     const s = servers.find(x => x.id === id);
     if (!s || isMuted(s.id)) continue;
     const msg = a.server === 'up' ? `✅ ${s.name} is back up` : `⛔ ${s.name} is not responding`;
@@ -1543,8 +1543,11 @@ function editServer(s = {}, connect = false) {
   f.elements.type.disabled = lock;
   const showKa = a => {
     const box = $('#serverDlg .kaInt');
-    box.replaceChildren(a ? `${a.on ? 'every ' + a.intervalSec + ' s' : 'off in Settings'} ` : '',
-      el('a', { href: '#', textContent: 'change', onclick: async e => { e.preventDefault(); await openSettings(); settingsTab('avail'); } }));
+    const off = a && !a.on; // Keep alive off in Settings: no server is checked, so the per-server switch does nothing
+    f.elements.probe.disabled = !!off;
+    box.replaceChildren(a?.on ? `every ${a.intervalSec} s ` : '',
+      el('a', { href: '#', textContent: 'change', onclick: async e => { e.preventDefault(); await openSettings(); settingsTab('avail'); } }),
+      off ? el('span', { className: 'kadis', textContent: 'Disabled', title: 'Keep alive is off in Settings → Keep alive' }) : '');
   };
   showKa(aiSettings?.avail);
   if (!aiSettings) api.settings.get().then(x => showKa(x?.avail)).catch(() => {}); // settings not opened yet this run
@@ -1709,6 +1712,9 @@ async function bulkEdit(title, list) {
   e.password.value = '';
   syncBulkPw();
   tri(e.probe, same(x => !x.noProbe));
+  const kaOff = (aiSettings || await api.settings.get().catch(() => null))?.avail?.on === false; // off in Settings: the per-server choice does nothing
+  e.probe.disabled = kaOff;
+  $('#bulkForm .kadis').hidden = !kaOff;
   tri(e.muted, same(x => isMuted(x.id)));
   tri(e.inherit, same(x => !!x.autoName));
   tri(e.onConnectOnce, same(x => !!x.onConnect?.once));
@@ -1948,6 +1954,7 @@ async function openSettings(focusKey = false) {
   f.elements.availApp.checked = aiSettings.avail.notifyApp;
   f.elements.availOs.checked = aiSettings.avail.notifyOs;
   f.elements.availEnv.checked = aiSettings.avail.followEnv;
+  paintKa();
   f.elements.notify.checked = notifyOn();
   f.elements.defaultPanel.value = defaultPanel();
   f.elements.invView.value = invView();
@@ -2011,6 +2018,27 @@ function recordKey(sc, btn) {
 }
 $('#keysReset').onclick = () => { try { localStorage.removeItem('shortcuts'); } catch { /* ignore */ } renderKeys(); };
 $('#settingsDlg').addEventListener('close', () => { scRecording = false; });
+// Settings → Keep alive: the switch turns everything below it on / off; turning it off asks first (unless "Don't show again").
+function paintKa() {
+  const on = $('#settingsForm').elements.availOn.checked;
+  $('#kaDeps').classList.toggle('kaoff', !on);
+  for (const x of $('#kaDeps').querySelectorAll('input, select')) x.disabled = !on;
+  $('#settingsForm .kaState').textContent = on ? 'Enabled' : 'Disabled';
+}
+$('#settingsForm').elements.availOn.onchange = async e => {
+  const t = e.currentTarget;
+  if (!t.checked && localStorage.getItem('kaOffNoAsk') !== '1') {
+    const again = el('input', { type: 'checkbox' });
+    const ok = await ask({ title: 'Turn off Keep alive?', ok: 'Disable', danger: true, body: [
+      el('div', { className: 'kawarn' },
+        el('b', { textContent: 'All keep alive and applications checks will be disabled.' }),
+        el('small', { className: 'muted', textContent: 'Server states then come only from your own connects. Application checks run only while you are connected to a server.' })),
+      el('label', { className: 'row kaagain' }, again, " Don't show this message again")] });
+    if (!ok) t.checked = true;
+    else if (again.checked) localStorage.setItem('kaOffNoAsk', '1');
+  }
+  paintKa();
+};
 function settingsTab(k) {
   if (k === 'keys') renderKeys();
   for (const b of document.querySelectorAll('#settingsForm .stabs button')) b.classList.toggle('on', b.dataset.tab === k);
@@ -2075,13 +2103,14 @@ function renderAccount() {
     : !a.signedIn
       ? [el('p', { textContent: 'Sign in with your Google account to back up your configuration to your Google Drive and use it on other computers.' }),
         btn('Sign in with Google', b => acctAction(b, async () => { toast('Finish signing in in your browser…'); return api.account.signIn(); }, 'Signed in'), 'primary')]
-      : [el('p', {}, 'Signed in as ', el('b', { textContent: a.email })),
+      : [el('p', { className: 'acctwho' }, 'Signed in as ', el('b', { textContent: a.email }),
+        btn('Sign out', b => { if (confirm('Sign out? Your servers and settings stay on this computer; team items are hidden until you sign in again.')) acctAction(b, () => api.account.signOut(), 'Signed out'); })),
         el('p', { className: 'hint', textContent: a.lastSyncAt ? `Last backup to your Google Drive: ${new Date(a.lastSyncAt).toLocaleString()}${a.pending ? ' · changes waiting to upload' : ''}` : 'Not backed up yet.' }),
         backupOptions(a),
         el('span', { className: 'modelrow' },
           btn('Backup now', b => acctAction(b, () => api.account.backupNow(), 'Backed up')),
           btn('Restore from backup', b => { if (confirm('Restore from backup? This replaces the servers, users, scripts, deployments, applications and settings on this computer with the copy saved in your Google Drive. Passwords and keys stay as they are.')) acctAction(b, () => api.account.restore(), 'Restored from backup'); }),
-          btn('Sign out', b => { if (confirm('Sign out? Your servers and settings stay on this computer; team items are hidden until you sign in again.')) acctAction(b, () => api.account.signOut(), 'Signed out'); }))]));
+          btn('See current backup', b => showBackup(b)))]));
   renderTeam();
 }
 // Automatic backup choices: apply right away (they are not part of Save).
@@ -2101,6 +2130,83 @@ function backupOptions(a) {
     el('label', { className: 'row' }, onChange, ' On every change (about 4 seconds after)'),
     el('label', { className: 'row' }, periodic, ' Periodic', every),
     el('small', { className: 'muted', textContent: 'Periodic uploads waiting changes once the last backup is a day or a week old. With both off, use Backup now.' }));
+}
+// ---- See current backup: read-only view of the last upload (a local copy, kept after every successful backup) ----
+let bkData = null;
+const bkOpen = new Set(); // groups unfolded in the dialog
+async function showBackup(btn) {
+  btn.disabled = true;
+  try { bkData = await api.account.lastBackup(); } catch (e) { toast(cleanErr(e), true); return; } finally { btn.disabled = false; }
+  const f = bkData.files || {};
+  $('#bkWhen').textContent = `Backed up ${new Date(bkData.updatedAt).toLocaleString()} · EranTerm ${bkData.version || '?'} · ${(f['servers.json'] || []).length} servers`
+    + (bkData.source === 'drive' ? ' · downloaded from your Google Drive' : '') + '. Passwords and keys are never in the backup.';
+  bkOpen.clear();
+  $('#backupDlg .bkq').value = '';
+  bkTab('tree');
+  renderBkTree();
+  renderBkSettings();
+  $('#backupDlg').showModal();
+}
+function bkTab(t) {
+  for (const b of $('#bkTabs').children) b.classList.toggle('on', b.dataset.tab === t);
+  for (const p of $('#backupDlg').querySelectorAll('[data-pane]')) p.hidden = p.dataset.pane !== t;
+}
+for (const b of $('#bkTabs').children) b.onclick = () => bkTab(b.dataset.tab);
+$('#backupDlg .bkq').oninput = () => renderBkTree();
+// Environment → group → server, like All Servers (no actions: it is the backup, not this computer's list).
+function renderBkTree() {
+  const f = bkData.files || {}, ed = { local: {}, envs: [], groups: {}, ...f['environments.json'] }, colors = f['group_colors.json'] || {};
+  const userOf = Object.fromEntries((f['users.json'] || []).map(u => [u.id, u.username]));
+  const envList = [{ id: 'local', name: ed.local.name || 'Local', color: ed.local.color }, ...ed.envs];
+  const envOf = s => { const e = s.group ? ed.groups[s.group] : s.env; return envList.some(x => x.id === e) ? e : 'local'; };
+  const q = $('#backupDlg .bkq').value.toLowerCase();
+  const list = (f['servers.json'] || []).filter(s => !q || [s.name, s.host, s.group || ''].some(x => String(x).toLowerCase().includes(q)))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const rows = [];
+  for (const e of envList) {
+    const mine = list.filter(s => envOf(s) === e.id);
+    const names = [...new Set([...(f['groups.json'] || []).filter(g => (ed.groups[g] || 'local') === e.id), ...mine.map(s => s.group || UNGROUPED)])]
+      .filter(n => !q || mine.some(s => (s.group || UNGROUPED) === n)).sort((a, b) => (a === UNGROUPED) - (b === UNGROUPED) || a.localeCompare(b));
+    if (!names.length) continue;
+    const etr = el('tr', { className: 'envtr' }, el('td', { colSpan: 2 }, chev(false), el('span', { className: 'ebar' }), el('b', { textContent: e.name }),
+      el('small', { className: 'muted', textContent: `${names.length} group${names.length === 1 ? '' : 's'} · ${mine.length} server${mine.length === 1 ? '' : 's'}` })));
+    etr.style.setProperty('--ec', e.color || 'var(--line)');
+    rows.push(etr);
+    for (const n of names) {
+      const members = mine.filter(s => (s.group || UNGROUPED) === n), shut = !q && !bkOpen.has(n);
+      const gtr = el('tr', { className: 'grprow' + (shut ? ' shut' : ''), onclick: () => { bkOpen[bkOpen.has(n) ? 'delete' : 'add'](n); renderBkTree(); } },
+        el('td', { colSpan: 2 }, chev(shut), el('span', { className: 'fico' }, tiSvg('folder')), el('b', { textContent: n }),
+          el('small', { className: 'muted gn', textContent: `${members.length} server${members.length === 1 ? '' : 's'}` })));
+      if (colors[n]) { gtr.classList.add('gc'); gtr.style.setProperty('--gc', colors[n]); }
+      rows.push(gtr);
+      if (!shut) for (const s of members) {
+        const login = s.userId ? userOf[s.userId] : s.username;
+        rows.push(el('tr', { className: 'srow', title: `${login ? login + '@' : ''}${s.host}:${s.port}${s.details ? '\n' + s.details : ''}` },
+          el('td', { className: 'sname' }, el('span', { className: 'sico' }, tiSvg('server')), el('b', { textContent: s.name }), el('small', { className: 'ip mono', textContent: s.host })),
+          el('td', { className: 'r' }, el('span', { className: 'proto ' + (s.type === 'rdp' ? 'rdp' : 'ssh'), textContent: s.type === 'rdp' ? 'RDP' : 'SSH' }))));
+      }
+    }
+  }
+  $('#backupDlg tbody').replaceChildren(...(rows.length ? rows : [el('tr', {}, el('td', { className: 'muted', textContent: q ? 'No server matches.' : 'No servers in this backup.' }))]));
+}
+// Settings tab: what the backup holds, then every setting as a compact name/value list.
+const BK_LABELS = { aiProvider: 'AI provider', autoUpdate: 'Automatic updates', updateEvery: 'Check for updates', updateNotify: 'Update notifications',
+  'avail.on': 'Keep alive', 'avail.intervalSec': 'Keep-alive interval', 'avail.notifyApp': 'Notify in the app', 'avail.notifyOs': 'Notify in macOS' };
+function renderBkSettings() {
+  const f = bkData.files || {}, n = v => (Array.isArray(v) ? v.length : v && typeof v === 'object' ? Object.keys(v).length : 0);
+  const counts = [['Servers', f['servers.json']], ['Groups', f['groups.json']], ['Environments', f['environments.json']?.envs], ['Saved users', f['users.json']],
+    ['Scripts', f['scripts.json']], ['Script parameters', f['scriptvars.json']], ['Deployments', f['deployments.json']], ['Application lists', f['applications.json']?.lists]];
+  const flat = (o, pre = '') => Object.entries(o || {}).flatMap(([k, v]) => (v && typeof v === 'object' && !Array.isArray(v) ? flat(v, pre + k + '.') : [[pre + k, v]]));
+  const label = k => BK_LABELS[k] || (/^ai\.(.+)\.model$/.exec(k) ? `AI model (${RegExp.$1})` : k.split('.').pop().replace(/([A-Z])/g, ' $1').replace(/^./, c => c.toUpperCase()));
+  const val = (k, v) => (typeof v === 'boolean' ? el('span', { className: 'pill ' + (v ? 'on' : 'off'), textContent: v ? 'On' : 'Off' })
+    : el('span', { className: 'mono', textContent: k.endsWith('Sec') ? `${v} s` : Array.isArray(v) ? v.join(', ') || '—' : String(v) }));
+  const st = flat(f['settings.json']);
+  $('#backupDlg .bkset').replaceChildren(
+    el('h4', { textContent: 'In this backup' }),
+    el('div', { className: 'bkchips' }, ...counts.filter(([, v]) => v !== undefined).map(([t, v]) => el('span', { className: 'bkchip' }, el('b', { textContent: n(v) }), ' ' + t))),
+    el('h4', { textContent: 'Settings' }),
+    st.length ? el('dl', { className: 'bkkv' }, ...st.flatMap(([k, v]) => [el('dt', { textContent: label(k) }), el('dd', {}, val(k, v))]))
+      : el('p', { className: 'muted', textContent: 'No settings in this backup.' }));
 }
 function renderTeam() {
   const a = acctInfo, t = a.team;
@@ -2269,6 +2375,7 @@ $('#settingsForm').addEventListener('submit', async e => {
       || f.availApp.checked !== aiSettings.avail.notifyApp || f.availOs.checked !== aiSettings.avail.notifyOs || f.availEnv.checked !== aiSettings.avail.followEnv) {
       await api.settings.setAvail({ on: f.availOn.checked, intervalSec: f.availSec.value, notifyApp: f.availApp.checked, notifyOs: f.availOs.checked, followEnv: f.availEnv.checked });
       availNotify = { notifyApp: f.availApp.checked, notifyOs: f.availOs.checked };
+      aiSettings.avail = { ...aiSettings.avail, on: f.availOn.checked, intervalSec: Math.max(10, Number(f.availSec.value) || 60) }; // the server form's "Disabled" label reads it
     }
     if (f.rdpClient.value !== aiSettings.rdp.client) {
       const r = await api.settings.setRdpClient(f.rdpClient.value);

@@ -56,6 +56,7 @@ contextBridge.exposeInMainWorld('api', {
     syncNow: () => ipcRenderer.invoke('account:syncNow'),
     backupNow: () => ipcRenderer.invoke('account:backupNow'),
     restore: () => ipcRenderer.invoke('account:restore'),
+    lastBackup: () => ipcRenderer.invoke('account:lastBackup'), // { updatedAt, version, files } of the last upload
     setBackup: b => ipcRenderer.invoke('account:setBackup', b), // { onChange, periodic, every: 'day' | 'week' }
     onChanged: on('cloud:changed'), // team or synced config changed: reload lists
   },

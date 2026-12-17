@@ -591,7 +591,7 @@
       <p class="hint" id="bulkInfo"></p>
       <label><span class="lt">Login user<span class="qhelp" tabindex="-1" data-tip="Type a username, or pick a saved user from the list (type to filter). Blank keeps each server's login.">i</span></span> <input name="login" list="usernameList" autocomplete="off"></label>
       <label class="bulk-pw"><span class="lt">Password<span class="qhelp" tabindex="-1" data-tip="Set for every server that does not use a saved user. Leave blank to keep each saved password, or to use a key / the SSH agent.">i</span></span> <input name="password" type="password" autocomplete="new-password" placeholder="blank = keep"></label>
-      <label><span class="lt">Keep alive</span> <select name="probe" class="tri"></select></label>
+      <label><span class="lt">Keep alive</span> <span class="modelrow"><select name="probe" class="tri"></select><span class="kadis" hidden title="Keep alive is off in Settings → Keep alive">Disabled</span></span></label>
       <label><span class="lt">Mute Notification</span> <select name="muted" class="tri"></select></label>
       <label><span class="lt">Inherit host name<span class="qhelp" tabindex="-1" data-tip="On: each name follows its server's hostname. Off: the current name stays.">i</span></span> <select name="inherit" class="tri"></select></label>
       <div class="onconn"><span class="lt">Run script on connect</span>
@@ -704,6 +704,21 @@
       <h3 class="actTitle"></h3>
       <div class="actBody"></div>
       <menu><button value="cancel" formnovalidate>Cancel</button><button value="alt" class="actAlt" hidden></button><button value="ok" class="actOk"></button></menu>
+    </form>
+  </dialog>
+
+  <!-- Settings → Account → See current backup: read-only view of the last upload (filled by showBackup() in renderer.js) -->
+  <dialog id="backupDlg">
+    <form method="dialog">
+      <h3>Current backup</h3>
+      <p class="hint" id="bkWhen"></p>
+      <nav class="stabs" id="bkTabs">
+        <button type="button" data-tab="tree" class="on">Servers tree</button>
+        <button type="button" data-tab="settings">Settings</button>
+      </nav>
+      <div data-pane="tree"><input class="bkq" type="search" placeholder="Search servers" spellcheck="false"><div class="bkbody"><table class="grid tree nested"><tbody></tbody></table></div></div>
+      <div data-pane="settings" class="bkset" hidden></div>
+      <menu><button value="ok" class="primary">Close</button></menu>
     </form>
   </dialog>
 
@@ -833,9 +848,12 @@
       <div id="teamBox"></div>
       </section>
       <section class="spane" data-pane="avail" hidden>
-      <label class="row inl"><input name="availOn" type="checkbox"> Keep alive every <input name="availSec" type="number" min="10" step="10" class="num"> s <span class="qhelp" tabindex="-1" data-tip="Checks servers in the background with a quick TCP connect to each SSH / desktop port (2 s timeout). Turn it off per server in its Edit dialog.">i</span></label>
+      <label class="tog"><span class="lt">Keep alive <span class="qhelp" tabindex="-1" data-tip="On: every server is checked in the background with a quick TCP connect to its SSH / desktop port (2 s timeout), and application checks run on their schedule. Turn it off per server in its Edit dialog. Off: no background traffic at all, even for servers with Keep alive on. A server's state comes only from your own connect and stays until EranTerm closes. Application checks run only on servers you are connected to, and stop when you close the server's tab. Turn it back on and everything is checked again as usual.">i</span></span><input name="availOn" type="checkbox" role="switch"><small class="muted kaState"></small></label>
+      <div id="kaDeps">
+      <label><span class="lt">Keep alive every</span><span class="modelrow"><input name="availSec" type="number" min="10" step="10" class="num"> s</span></label>
       <div class="cfield"><span class="lt">Notify on down / up <span class="qhelp" tabindex="-1" data-tip="When a keep alive check finds a server went down or came back up. App: a message inside EranTerm. OS: a system notification (also needs Settings → Notifications on). Tick both, one, or none. Muted servers never notify.">i</span></span> <span class="inlchecks"><label class="row"><input name="availApp" type="checkbox"> App notification</label><label class="row"><input name="availOs" type="checkbox"> OS notification</label></span></div>
       <div class="cfield"><span class="lt">Keep-alive follows environment selector <span class="qhelp" tabindex="-1" data-tip="On: with an environment picked in the switcher, only its servers are checked (every server with All environments). Off: every server is checked whatever the switcher shows.">i</span></span> <label class="row"><input name="availEnv" type="checkbox"> Only the selected environment</label></div>
+      </div>
       </section>
       <section class="spane" data-pane="updates" hidden>
       <div class="cfield"><span class="lt">Installed version</span> <span id="updCur"></span></div>

@@ -1023,6 +1023,7 @@ const openConn = serverId => new Promise((resolve, reject) => {
     const c = { conn, serverId, uname: '', sftp: null, err: null };
     conns.set(connId, c);
     patchServer(serverId, { lastSeen: Date.now() });
+    loginState(serverId);
     if (keyReplaced) {
       console.warn(`Host key for ${s.name} (${keyReplaced.store.addr}) replaced: ${keyReplaced.oldFp} -> ${keyReplaced.store.fp}`);
       send('ssh:hostKeyReplaced', serverId, { name: s.name, ...keyReplaced });
@@ -1048,7 +1049,7 @@ const openConn = serverId => new Promise((resolve, reject) => {
   conn.on('error', err => {
     console.error(`SSH error for ${who}: ${err.message}`);
     if (conns.has(connId)) conns.get(connId).err = err.message;
-    else reject(err);
+    else { loginState(serverId, err); reject(err); }
   });
   conn.on('close', () => {
     const c = conns.get(connId);
@@ -1418,13 +1419,23 @@ async function probeServer(s) {
   const [ssh, desk] = await Promise.all([ports.ssh, ports.desk].map(ps => Promise.all(ps.map(pt => probePort(s.host, pt))).then(best)));
   return { server: ssh !== 'unknown' || desk !== 'unknown' ? 'up' : 'down', ssh, desk, at: Date.now() };
 }
-const avail = {}; // serverId -> { server, ssh, desk, at }
+const avail = {}; // serverId -> { server, ssh, desk, at, byLogin }
+// A connect tells the state too (the only source while Keep alive is off). Wrong password = the server answered: up.
+function loginState(serverId, err) {
+  const up = !err || err.level === 'client-authentication';
+  avail[serverId] = { server: up ? 'up' : 'down', ssh: up ? 'up' : err.code === 'ECONNREFUSED' ? 'down' : 'unknown', desk: avail[serverId]?.desk || 'unknown', at: Date.now(), byLogin: true };
+  send('avail:update', avail);
+}
 let availTimer, availRun = 0;
 let availScope = new Set(); // server ids of the environment picked in the switcher; null = All environments. Empty until the window reports it, so startup probes nothing outside it
 async function probeAll() {
   const run = ++availRun; // a newer run (settings / server change) wins
   const st = availSettings();
-  const list = st.on ? servers().filter(s => !s.noProbe && (!st.followEnv || !availScope || availScope.has(s.id))) : [];
+  if (!st.on) { // Keep alive off: nothing is probed; a state comes only from a connect (loginState) and stays until the app closes
+    for (const [k, v] of Object.entries(avail)) if (!v.byLogin) delete avail[k];
+    return send('avail:update', avail);
+  }
+  const list = servers().filter(s => !s.noProbe && (!st.followEnv || !availScope || availScope.has(s.id)));
   const res = await Promise.all(list.map(async s => [s.id, await probeServer(s)]));
   if (run !== availRun) return;
   for (const k of Object.keys(avail)) delete avail[k];
@@ -2018,6 +2029,7 @@ async function checkApp(app, server) {
   if (server.type === 'rdp') return null; // ssh servers only
   const type = appsData().types.find(t => t.id === app.typeId) || {};
   const connId = await openConn(server.id);
+  conns.get(connId).bg = true; // an application check, not your connection (see connectedByYou)
   try {
     const sys = await connSys(connId);
     const cfg = apps.resolve(app, type, sys);
@@ -2046,6 +2058,11 @@ async function checkApp(app, server) {
 let appsEnabled = false;
 const appsRunning = new Set(), appsTried = new Map(); // serverId running; `${serverId}/${appId}` -> last attempt
 const appsDue = new Set(); // `${serverId}/${appId}` whose configuration or binding changed: checked at the next tick, whatever the interval
+// Down by keep alive and no open connection: skip (no data = try; keep alive may be off or limited to another environment).
+// Keep alive off: only servers you are connected to (an open tab), not the check's own short connections.
+const connectedByYou = sid => [...conns.values()].some(c => c.serverId === sid && !c.err && !c.bg);
+const appsOffline = sid => (availSettings().on ? avail[sid]?.server === 'down' && !connectedByYou(sid) : !connectedByYou(sid));
+const APPS_BATCH = 20, APPS_BATCH_MS = 20000;
 async function appsTick() {
   if (!appsEnabled) return;
   const doc = appsData(), now = Date.now(), all = servers();
@@ -2053,18 +2070,26 @@ async function appsTick() {
   for (const a of doc.apps) for (const sid of appServerIds(doc, a, all)) {
     const sv = all.find(x => x.id === sid);
     const every = (doc.types.find(t => t.id === a.typeId)?.intervalSec || 300) * 1000;
-    if (!sv || sv.type === 'rdp' || appsRunning.has(sid) || !appsDue.has(`${sid}/${a.id}`) && now - Math.max(sv.appInfo?.[a.id]?.at || 0, appsTried.get(`${sid}/${a.id}`) || 0) < every) continue;
+    if (!sv || sv.type === 'rdp' || appsRunning.has(sid) || appsOffline(sid) || !appsDue.has(`${sid}/${a.id}`) && now - Math.max(sv.appInfo?.[a.id]?.at || 0, appsTried.get(`${sid}/${a.id}`) || 0) < every) continue;
     byServer.set(sid, [...(byServer.get(sid) || []), a]);
   }
-  for (const [sid, list] of byServer) for (const a of list) appsDue.delete(`${sid}/${a.id}`);
-  for (const [sid, list] of byServer) { // servers in parallel, the checks of one server one after another
-    appsRunning.add(sid);
-    (async () => {
+  for (const [sid, list] of byServer) { for (const a of list) appsDue.delete(`${sid}/${a.id}`); appsRunning.add(sid); } // queued = running: the next tick skips them
+  const runServer = async (sid, list) => { // the checks of one server one after another
+    try {
       for (const a of list) {
+        if (appsOffline(sid)) break; // went down while queued
         appsTried.set(`${sid}/${a.id}`, Date.now());
         try { await checkApp(a, servers().find(x => x.id === sid)); } catch (e) { console.warn(`Application check ${a.name} on ${srvName(sid)}: ${e.message}`); }
       }
-    })().finally(() => appsRunning.delete(sid));
+    } finally { appsRunning.delete(sid); }
+  };
+  // 20 servers at a time; the next 20 start when these answered, or after 20 s (slow ones finish in the background).
+  const queue = [...byServer];
+  for (let i = 0; i < queue.length; i += APPS_BATCH) {
+    let timer;
+    await Promise.race([Promise.allSettled(queue.slice(i, i + APPS_BATCH).map(([sid, list]) => runServer(sid, list))),
+      new Promise(r => { timer = setTimeout(r, APPS_BATCH_MS); })]);
+    clearTimeout(timer);
   }
 }
 setInterval(() => appsTick().catch(e => console.warn('applications:', e.message)), 30000);
@@ -2156,6 +2181,7 @@ ipcMain.handle('apps:setEnabled', (_e, on) => {
 });
 ipcMain.handle('apps:connectLogs', async (_e, connId, serverId) => {
   if (!appsEnabled || !conns.has(connId)) return [];
+  const first = !bgByConn.has(connId); // first call = the tab just connected; later calls resync after an Applications save
   const doc = appsData(), sys = await connSys(connId), res = [];
   const mine = bgByConn.get(connId) || bgByConn.set(connId, new Map()).get(connId);
   const want = new Set(); // tails still wanted; the rest (log removed, mode now load/none, app unbound) stop below
@@ -2177,6 +2203,11 @@ ipcMain.handle('apps:connectLogs', async (_e, connId, serverId) => {
     }
   }
   for (const [key, id] of mine) if (!want.has(key)) { tails.get(id)?.close(); mine.delete(key); }
+  // Tab connected: check its applications now (not before: a server still connecting may be down).
+  if (first) {
+    for (const a of doc.apps.filter(x => appServerIds(doc, x).includes(serverId))) appsDue.add(`${serverId}/${a.id}`);
+    setImmediate(() => appsTick().catch(() => {}));
+  }
   return res;
 });
 ipcMain.handle('servers:notifications', (_e, id) => servers().find(x => x.id === id)?.notifications || []);
@@ -2377,6 +2408,7 @@ async function pushNow() {
   try { fileId = await cloud.writeBackup(a.fileId, data, updatedAt); }
   catch (e) { if (e.status !== 404 || !a.fileId) throw e; fileId = await cloud.writeBackup('', data, updatedAt); } // file was removed in Drive
   saveAcct({ fileId, lastSyncAt: updatedAt, dirty: false });
+  writeJson('last-backup.json', data); // local copy of what is in Drive: a second backup, and "See current backup" opens without a download
   console.info(`Settings backed up to the Google Drive of ${a.email}`);
 }
 const hasLocalData = () => personalServers().length > 0 || deployments().length > 0 || users().length > 0;
@@ -2409,6 +2441,7 @@ async function pullNow(force = false) {
     if (r.response === 1) { await pushNow(); return false; }
   }
   const remote = await cloud.readBackup(found.id);
+  writeJson('last-backup.json', remote); // another computer may have backed up since: keep the local copy = what is in Drive
   const out = cloud.fromCloud(remote.files || {}, localFiles());
   snapshotBeforeRestore(Object.keys(out));
   applying = true;
@@ -2469,6 +2502,17 @@ ipcMain.handle('account:restore', async () => {
   await pullNow(true);
   send('cloud:changed');
   return accountInfo();
+});
+// See current backup: the local copy of the last upload; none yet (backed up by an older version) → download it once and keep it.
+ipcMain.handle('account:lastBackup', async () => {
+  const local = readJson('last-backup.json', null);
+  if (local) return { ...local, source: 'local' };
+  if (!acct()?.uid) throw new Error('Sign in first.');
+  const found = await cloud.findBackup();
+  if (!found) throw new Error('There is no backup in your Google Drive yet. Use Backup now first.');
+  const remote = await cloud.readBackup(found.id);
+  writeJson('last-backup.json', remote);
+  return { ...remote, source: 'drive' };
 });
 // Automatic backup: { onChange, periodic, every: 'day' | 'week' }
 ipcMain.handle('account:setBackup', (_e, b) => {
