@@ -2363,6 +2363,17 @@ async function pushNow() {
 }
 const hasLocalData = () => personalServers().length > 0 || deployments().length > 0 || users().length > 0;
 // Returns true when the cloud copy was applied (the window then reloads its lists).
+// A restore replaces local files with the Drive copy: keep the local ones first in userData/pre-restore/<time>/.
+// ponytail: keeps the last 5 copies; never cleaned otherwise.
+function snapshotBeforeRestore(names) {
+  try {
+    const root = dataFile('pre-restore'), dir = path.join(root, new Date().toISOString().replace(/[:.]/g, '-'));
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    for (const n of names) if (fs.existsSync(dataFile(n))) fs.copyFileSync(dataFile(n), path.join(dir, n));
+    for (const old of fs.readdirSync(root).sort().slice(0, -5)) fs.rmSync(path.join(root, old), { recursive: true, force: true });
+    console.info(`Local configuration saved to ${dir} before loading the Google backup`);
+  } catch (e) { throw new Error(`Could not save a copy of this computer's configuration, nothing was restored: ${e.message}`); }
+}
 async function pullNow(force = false) {
   const a = acct();
   if (!a?.uid) return false;
@@ -2381,6 +2392,7 @@ async function pullNow(force = false) {
   }
   const remote = await cloud.readBackup(found.id);
   const out = cloud.fromCloud(remote.files || {}, localFiles());
+  snapshotBeforeRestore(Object.keys(out));
   applying = true;
   try { for (const [n, v] of Object.entries(out)) writeJson(n, v); } finally { applying = false; }
   saveAcct({ lastSyncAt: doc.updatedAt, dirty: false });
