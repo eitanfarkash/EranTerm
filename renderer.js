@@ -507,6 +507,8 @@ const envIcon = e => (e?.shared ? '👥' : '👤'); // shared with the team / on
 const envOfGroup = g => (envById(envs.groups[g]) ? envs.groups[g] : 'local');
 const envOfServer = s => (s.team ? 'team' : s.group ? envOfGroup(s.group) : envById(s.env) ? s.env : 'local');
 const inEnv = s => curEnv === 'all' || envOfServer(s) === curEnv;
+// Keep alive checks only the selected environment's servers (all of them with "All environments").
+const syncAvailScope = () => api.avail.scope(curEnv === 'all' ? null : servers.filter(inEnv).map(s => s.id)).catch(() => {});
 // Environment used for a script run on a server (local terminals: the switcher's, or Local).
 const runEnv = sid => { const s = servers.find(x => x.id === sid); return envById(s ? envOfServer(s) : curEnv) || envById('local'); };
 const envVarsFor = sid => { const e = runEnv(sid); return e ? { ...e.vars, ENV: e.name } : {}; };
@@ -517,6 +519,7 @@ async function refreshServers() {
   [servers, users, savedGroups, groupColors, envs, mutedList] = await Promise.all([api.servers.list(), api.users.list(), api.groups.list(), api.groups.colors(), api.envs.list(), api.mute.list()]);
   muted = new Set(mutedList);
   if (curEnv !== 'all' && !envById(curEnv)) curEnv = 'all';
+  syncAvailScope();
   renderEnvSel();
   renderNav();
   paintTabs();
@@ -1168,7 +1171,11 @@ function renderTreePop() {
     },
   }));
   paintAvail();
+  const nb = treePop.querySelector('.tpnew'); // nothing matches: offer to add it, connected and focused once saved
+  nb.hidden = list.length > 0;
+  nb.textContent = q ? `+ New connection "${treePop.querySelector('.tpq').value.trim()}"` : '+ New connection';
 }
+treePop.querySelector('.tpnew').onclick = () => { const q = treePop.querySelector('.tpq').value.trim(); closeTreePop(); editServer({ host: q }, true); };
 function openTreePop() {
   const s = servers.find(x => x.id === shownId && !x.local);
   const last = tpLast();
@@ -1211,7 +1218,7 @@ treePop.addEventListener('keydown', e => {
     const grp = rows[at].dataset.grp;
     rows[at].click();
     if (grp) [...treePop.querySelectorAll('.grprow')].find(r => r.dataset.grp === grp)?.classList.add('kf'); // re-rendered: keep the spot
-  }
+  } else if (e.key === 'Enter' && !treePop.querySelector('.tpnew').hidden) { e.preventDefault(); treePop.querySelector('.tpnew').click(); }
 });
 // ---- groups: new / rename / delete ----
 // Gentle (muted pastel) colors: readable as text tint and as a soft background in both themes.
@@ -1377,6 +1384,7 @@ function setEnv(id) {
   renderEnvSel();
   setMode(homeMode);
   paintReconnect(); // the button follows the environment filter
+  syncAvailScope();
 }
 $('#envSel').onchange = () => { if ($('#envSel').value === '+') { $('#envSel').value = curEnv; editEnv(null); } else if ($('#envSel').value === 'yaml') { $('#envSel').value = curEnv; envFromYaml(); } else setEnv($('#envSel').value); };
 $('#envEditBtn').onclick = () => editEnv(curEnv === 'all' ? 'local' : curEnv);
@@ -1496,8 +1504,9 @@ async function toggleStar(s) {
   refreshServers();
 }
 
-function editServer(s = {}) {
+function editServer(s = {}, connect = false) {
   const f = $('#serverForm');
+  $('#serverDlg').dataset.connect = connect ? '1' : ''; // connect: open the saved server's tab right after Save
   f.reset();
   f.elements.id.value = ''; // reset() keeps hidden inputs: a stale id turned "Add" into overwriting the last edited server
   for (const k of ['id', 'name', 'host', 'port', 'username', 'keyPath', 'group']) if (s[k] != null) f.elements[k].value = s[k];
@@ -1649,6 +1658,7 @@ $('#serverForm').elements.username.oninput = () => {
 $('#serverDlg').addEventListener('close', async () => {
   if ($('#serverDlg').returnValue !== 'save') return;
   const e = $('#serverForm').elements;
+  let openId = '';
   const base = () => ({
     type: e.type.value, domain: e.domain.value.trim(), sshPort: e.sshPort.value,
     port: e.port.value, group: e.group.value, env: e.env.value, userId: e.userId.value,
@@ -1675,9 +1685,12 @@ $('#serverDlg').addEventListener('close', async () => {
       const saved = await api.servers.save({ ...base(), id: e.id.value || undefined, host: e.host.value,
         name: e.inherit.checked ? learned : e.name.value, autoName: e.inherit.checked }); // inherit: the IP is the temporary name
       if (saved?.id && e.muted.checked !== isMuted(saved.id)) await setMute([saved.id], e.muted.checked);
+      if (saved?.id && $('#serverDlg').dataset.connect) openId = saved.id;
     }
   } catch (err) { toast(`Save failed: ${cleanErr(err)}`, true); }
-  refreshServers();
+  await refreshServers();
+  const s = openId && servers.find(x => x.id === openId);
+  if (s) openServer(s); // shows and focuses the new tab, then connects
 });
 
 // Bulk edit: settings every server of a group / environment can share. A field left on 'keep' (or unchanged) is not touched.
@@ -1934,6 +1947,7 @@ async function openSettings(focusKey = false) {
   f.elements.availSec.value = aiSettings.avail.intervalSec;
   f.elements.availApp.checked = aiSettings.avail.notifyApp;
   f.elements.availOs.checked = aiSettings.avail.notifyOs;
+  f.elements.availEnv.checked = aiSettings.avail.followEnv;
   f.elements.notify.checked = notifyOn();
   f.elements.defaultPanel.value = defaultPanel();
   f.elements.invView.value = invView();
@@ -2252,8 +2266,8 @@ $('#settingsForm').addEventListener('submit', async e => {
       await api.settings.setLog({ logToFile: f.logToFile.checked, logDir: f.logDir.value, logMaxMB: +f.logMaxMB.value, logKeep: +f.logKeep.value });
     }
     if (f.availOn.checked !== aiSettings.avail.on || Number(f.availSec.value) !== aiSettings.avail.intervalSec
-      || f.availApp.checked !== aiSettings.avail.notifyApp || f.availOs.checked !== aiSettings.avail.notifyOs) {
-      await api.settings.setAvail({ on: f.availOn.checked, intervalSec: f.availSec.value, notifyApp: f.availApp.checked, notifyOs: f.availOs.checked });
+      || f.availApp.checked !== aiSettings.avail.notifyApp || f.availOs.checked !== aiSettings.avail.notifyOs || f.availEnv.checked !== aiSettings.avail.followEnv) {
+      await api.settings.setAvail({ on: f.availOn.checked, intervalSec: f.availSec.value, notifyApp: f.availApp.checked, notifyOs: f.availOs.checked, followEnv: f.availEnv.checked });
       availNotify = { notifyApp: f.availApp.checked, notifyOs: f.availOs.checked };
     }
     if (f.rdpClient.value !== aiSettings.rdp.client) {
@@ -2678,6 +2692,7 @@ function makeScriptsPanel(box, { run } = {}) {
           el('b', { textContent: x.name }), teamBadge(x),
           x.root ? el('span', { textContent: '🔒' }) : null,
           x.confirm ? el('span', { textContent: '⏎' }) : null,
+          x.powershell ? el('span', { className: 'muted', textContent: 'PS' }) : null,
           nVars ? el('span', { className: 'muted', textContent: `{{${nVars}}}` }) : null,
           el('span', { className: 'grow' }),
           canEdit(x) ? iconBtn('✎', '', () => editScript(x)) : null,
@@ -2740,6 +2755,7 @@ function makeScriptsPanel(box, { run } = {}) {
     for (const k of ['id', 'name', 'description', 'command']) f.elements[k].value = x[k] || '';
     f.elements.root.checked = !!x.root;
     f.elements.confirm.checked = !!x.confirm;
+    f.elements.powershell.checked = !!x.powershell;
     f.elements.tags.value = (x.tags || []).join(', ');
     f.elements.localVars.value = varsText(x.vars);
     f.elements.globalVars.value = varsText(globalVars);
@@ -2815,7 +2831,7 @@ function makeScriptsPanel(box, { run } = {}) {
       const e = f.elements;
       try {
         await api.scripts.save({ id: e.id.value || undefined, name: e.name.value, description: e.description.value, command: e.command.value,
-          tags: e.tags.value, root: e.root.checked, confirm: e.confirm.checked, vars: parseVars(e.localVars.value) });
+          tags: e.tags.value, root: e.root.checked, confirm: e.confirm.checked, powershell: e.powershell.checked, vars: parseVars(e.localVars.value) });
         if (e.globalVars.value !== globalsBefore) await api.scripts.setGlobals(parseVars(e.globalVars.value));
         load();
       } catch (err) { toast(cleanErr(err), true); }
@@ -3139,7 +3155,7 @@ const noteActions = (s, after) => [iconBtn('Mark read', 'Mark all as read', asyn
   iconBtn('Clear', 'Delete all notifications', async () => { await api.servers.markRead(s.id, 'clear'); after(); }, 'linkbtn')];
 const appNames = async () => Object.fromEntries(((await api.apps.list().catch(() => null))?.apps || []).map(x => [x.id, x.name]));
 
-// Key/value table of one server (tab right-click "Get server details" and the All Servers side panel).
+// Key/value table of one server (tree right-click "Get server details" and the All Servers side panel).
 async function detailsTable(s) {
   // OS info lands in the background after connecting, so read the saved entry fresh.
   s = (await api.servers.list().catch(() => [])).find(x => x.id === s.id) || s;
@@ -3200,6 +3216,9 @@ async function closeTabs(list) {
   for (const x of list) await closeServer(x);
   if (views.has(cur)) show(cur, true);
 }
+// Tab menu's desktop item, by the server's OS (RDP for Windows, Screen Sharing for macOS / Linux).
+const desktopLabel = s => (rdpBusy(s.id) ? 'Show Remote Desktop' : typeOf(s) === 'rdp' || s.os === 'windows' ? 'Open Remote Desktop (RDP)'
+  : s.os === 'macos' ? 'Open Screen Sharing' : s.os ? 'Open Screen Sharing (VNC)' : 'Open Remote Desktop / Screen Sharing');
 async function tabMenu(sid) {
   const v = views.get(sid), s = servers.find(x => x.id === sid) || v.server;
   const ids = tabIds(), i = ids.indexOf(sid), failed = failedViews().length, tg = tabGroupOf(sid);
@@ -3208,9 +3227,10 @@ async function tabMenu(sid) {
     ...tabGroups.list.filter(g => g !== tg).map(g => ({ id: 'tg:' + g.id, label: `Move to tab group "${g.name}"` })),
     ...(tg ? [{ id: 'tgOut', label: `Remove from tab group "${tg.name}"` }] : []),
     { sep: true },
-    { id: 'details', label: 'Get server details' },
+    ...(s.local ? [] : [{ id: 'desktop', label: desktopLabel(s) }, { sep: true }]),
     { id: 'edit', label: 'Edit Server', enabled: !s.local },
     { id: 'refreshName', label: 'Refresh host name', enabled: !!s.autoName && canEdit(s) },
+    { sep: true },
     { id: 'copyIp', label: 'Copy host IP', enabled: !s.local && !!s.host },
     { id: 'copyName', label: 'Copy host name' },
     { id: 'info', label: 'Server info' },
@@ -3234,8 +3254,8 @@ async function tabMenu(sid) {
   ({
     tgNew: () => newTabGroupFromTabs(sid),
     tgOut: () => setTabGroup([sid], null),
-    details: () => serverDetails(s),
     edit: () => editServer(s),
+    desktop: () => (typeOf(s) === 'rdp' ? openRdp(s) : openDesktop(s)),
     copyIp: () => copyText(s.host),
     refreshName: () => refreshNames([s]),
     copyName: () => copyText(s.name),
@@ -3788,6 +3808,25 @@ async function openServer(s) {
     }
     v.paintApps();
   }
+  // Adds this server to an application's own servers, then checks it here only (main's save queues just this server). Apps on a shared Servers List are
+  // left out: adding to the list would bind every app that uses it.
+  async function assignApp(doc, mine) {
+    const free = doc.apps.filter(a => !mine.includes(a)).sort((x, y) => x.name.localeCompare(y.name));
+    if (!free.length) return toast(doc.apps.length ? 'Every application is already bound to this server.' : 'No applications yet. Add one in Applications.');
+    const pick = el('select', {}, ...free.map(a => {
+      const list = a.listId && (doc.lists || []).find(l => l.id === a.listId);
+      return el('option', { value: a.id, disabled: !!list, textContent: a.name + (list ? ` (uses the list "${list.name}")` : '') });
+    }));
+    pick.value = free.find(a => !a.listId)?.id || '';
+    if (!pick.value) return toast('Those applications use a Servers List: add the server to the list in Applications.', true);
+    if (!(await ask({ title: `Assign ${s.name} to an application`, ok: 'Assign', body: [pick, 'Only this server is added and checked.'] }))) return;
+    const id = pick.value;
+    try {
+      await api.apps.save({ ...doc, types: doc.types.map(t => (t.id === id ? { ...t, serverIds: [...new Set([...(t.serverIds || []), s.id])] } : t)) });
+    } catch (e) { return toast(cleanErr(e), true); }
+    toast(`${s.name} assigned to ${free.find(a => a.id === id).name}. Checking it…`); // the save queues a check of this server only
+    v.paintApps();
+  }
   v.paintApps = async () => {
     if (!featureOn('apps') || s.local || q('.panel.sapps').hidden) return; // painted when shown
     const doc = await api.apps.list().catch(() => null) || { apps: [], types: [], lists: [] };
@@ -3798,6 +3837,14 @@ async function openServer(s) {
     q('.sacount').textContent = mine.length ? `${mine.length} on this server` : '';
     q('.sacheck').hidden = !mine.length;
     q('.sacheck').onclick = () => checkApps(mine.map(a => a.id));
+    q('.saassign').onclick = () => assignApp(doc, mine);
+    // Card size: compact grid or large cards with more details; remembered for every server (localStorage saSize).
+    const big = (() => { try { return localStorage.getItem('saSize') === 'large'; } catch { return false; } })();
+    q('.sacards').classList.toggle('big', big);
+    for (const b of q('.sasize').children) {
+      b.classList.toggle('on', (b.dataset.sz === 'large') === big);
+      b.onclick = () => { try { localStorage.setItem('saSize', b.dataset.sz); } catch { /* not remembered */ } v.paintApps(); };
+    }
     // Card: status header, metric tiles (colored by health), details, log chips.
     const tile = (k, val, tone = '') => el('div', { className: 'satile ' + tone }, el('span', { textContent: k }), el('b', { textContent: val ?? '—' }));
     const row = (k, val) => (val ? el('div', { className: 'sadet' }, el('span', { textContent: k }), el('span', { className: 'mono', textContent: String(val), title: String(val) })) : null);
@@ -3807,13 +3854,18 @@ async function openServer(s) {
       const has = { version: !!(c.version?.command?.some(r => String(r.value).trim()) || c.version?.regex), osName: !!c.osName?.some(r => String(r.value).trim()),
         port: !!c.port, http: !!c.http?.url, processes: !!c.processes?.length, services: !!c.services?.length };
       const procs = Object.entries(i.processes || {}), lowProc = (type?.processes || []).some(p => i.processes?.[p.name] != null && i.processes[p.name] < (p.min ?? 1));
-      const http = i.httpCode == null ? null : i.httpCode, httpOk = http != null && http === +(type?.http?.expectCode || 200);
+      const http = i.httpCode == null ? null : i.httpCode, httpOk = http != null && http === +(c.http?.expectCode || 200);
+      const need = n => (c.processes || []).find(p => p.name === n)?.min ?? 1;
+      const issues = !i.at ? [] : [i.port === false && `Port ${c.port || ''} closed`, ...procs.filter(([n, k]) => k < need(n)).map(([n, k]) => `${n}: ${k}/${need(n)} running`),
+        ...svcs.filter(([, st]) => st !== 'running').map(([n, st]) => `Service ${n} ${st}`), http != null && !httpOk && `HTTP ${http}`].filter(Boolean);
+      const appNotes = big ? (cur.notifications || []).filter(n => n.appId === a.id).sort((x, y) => y.at - x.at).slice(0, 4) : [];
       return el('section', { className: 'sacard ' + (i.status || 'none') },
         el('header', {},
           el('span', { className: 'sadot' }),
           el('div', { className: 'satitle' }, el('b', { textContent: a.name }), el('small', { textContent: [(doc.families || []).find(f => f.id === a.familyId)?.name, i.os && (APP_OS_NAME[i.os] || i.os)].filter(Boolean).join(' · ') })),
           el('span', { className: 'apill ' + (i.status || 'none'), textContent: i.status || 'not checked' }),
           iconBtn('⟳', 'Check now', () => checkApps([a.id]), 'icon saref')),
+        issues.length ? el('div', { className: 'saissues' }, ...issues.map(t => el('span', { textContent: t }))) : null,
         // Tiles only for what this application has configured (its type + this app's overrides).
         i.at ? el('div', { className: 'satiles' },
           has.version || has.osName ? tile('Version', i.version || (i.installed?.version) || null) : null,
@@ -3824,14 +3876,21 @@ async function openServer(s) {
         i.at ? el('div', { className: 'sadets' },
           row('Path', i.path),
           row('Installed', i.installed === null ? 'not found' : i.installed && `${i.installed.name} ${i.installed.version} · ${i.installed.source}`),
-          procs.length ? el('div', { className: 'sadet' }, el('span', { textContent: 'Processes' }), el('span', { className: 'saprocs' }, ...procs.map(([n, c]) => {
-            const ok = c >= ((type?.processes || []).find(p => p.name === n)?.min ?? 1);
-            return el('span', { className: 'saproc ' + (ok ? 'ok' : 'bad'), title: ok ? `${c} running` : `${c} running — fewer than needed` }, el('b', { textContent: n }), ` (${c})`);
+          big ? row('Type', type?.name) : null,
+          big && has.port ? row('Port', c.port) : null,
+          big && has.http ? row('HTTP check', `${c.http.url} → expect ${c.http.expectCode || 200}`) : null,
+          procs.length ? el('div', { className: 'sadet' }, el('span', { textContent: 'Processes' }), el('span', { className: 'saprocs' }, ...procs.map(([n, k]) => {
+            const ok = k >= need(n);
+            return el('span', { className: 'saproc ' + (ok ? 'ok' : 'bad'), title: ok ? `${k} running` : `${k} running — fewer than needed` }, el('b', { textContent: n }), big ? ` ${k}/${need(n)}` : ` (${k})`);
           }))) : null,
-          row('Services', Object.entries(i.services || {}).map(([n, st]) => `${st === 'running' ? '●' : '○'} ${n}: ${st}`).join(', '))) : el('p', { className: 'saempty', textContent: 'Not checked yet — press ⟳ to check it now.' }),
+          svcs.length ? el('div', { className: 'sadet' }, el('span', { textContent: 'Services' }), el('span', { className: 'saprocs' }, ...svcs.map(([n, st]) =>
+            el('span', { className: 'saproc ' + (st === 'running' ? 'ok' : 'bad'), title: st }, el('b', { textContent: n }), big ? ` ${st}` : '')))) : null)
+          : el('p', { className: 'saempty', textContent: 'Not checked yet — press ⟳ to check it now.' }),
+        appNotes.length ? el('div', { className: 'sarecent' }, el('span', { textContent: 'Recent events' }), ...appNotes.map(n => el('div', { className: 'sanote ' + n.level, title: n.body || '' },
+          el('i'), el('b', { textContent: n.title }), el('small', { textContent: agoShort(n.at) === 'now' ? 'just now' : `${agoShort(n.at)} ago` })))) : null,
         logs.length ? el('div', { className: 'salogs' }, ...logs.map(l => el('button', { className: 'salog ' + l.mode, title: l.path,
           onclick: () => { pickPanel('logs'); selectLog(`app:${l.appId}:${l.logId}`); } }, el('i', { textContent: { tail: '●', record: '⏺' }[l.mode] || '≡' }), l.name))) : null,
-        el('footer', { title: i.at ? new Date(i.at).toLocaleString() : '' , textContent: !i.at ? '' : agoShort(i.at) === 'now' ? 'Checked just now' : `Checked ${agoShort(i.at)} ago` }));
+        el('footer', { title: i.at ? new Date(i.at).toLocaleString() : '' , textContent: !i.at ? '' : (agoShort(i.at) === 'now' ? 'Checked just now' : `Checked ${agoShort(i.at)} ago`) + (big ? ` · ${new Date(i.at).toLocaleString()}` : '') }));
     }) : [el('p', { className: 'muted', textContent: 'No application is bound to this server. Bind it in Applications → Application - Servers.' })]));
     const notes = noteRows(cur, names, 100, () => after()), unread = (cur.notifications || []).filter(n => !n.read).length;
     const after = async () => { await refreshServers(); paintSrvPanel(); v.paintMute?.(); v.paintApps(); };

@@ -30,6 +30,11 @@ const ageOf = at => { const s = Math.round((Date.now() - at) / 1000); return s <
 function initApplications(panel) {
   let doc = { types: [], families: [], apps: [], lists: [] }, known = {}, tab = 'apps';
   let cur = null; // { kind: 'apps'|'types', item } while an editor is open
+  // Editor UI state lives here (not in the DOM): sections left open, rows/items shown as labels. Reset by open().
+  // ponytail: labels keyed by the row object itself (WeakSet), so no ids are added to the saved data.
+  const openSecs = new Set(), editing = new WeakSet(); // rows opened for editing; any other row with a value shows as a label
+  const filled = x => [x.value, x.name, x.cmdMatch, x.service].some(v => String(v ?? '').trim()); // empty rows stay in edit mode
+  const fold = arr => arr.forEach(x => editing.delete(x)); // before adding a row: the existing ones become labels
   let hintIds = () => []; // servers the OS selector hint checks against (set by the open editor)
   const root = el('div', { className: 'apps-root' });
   panel.replaceChildren(root);
@@ -107,13 +112,18 @@ function initApplications(panel) {
           ...Object.keys(APP_OS).map(v => el('option', { value: v, textContent: APP_OS[v] })));
         osS.value = t?.os || '';
         osS.onchange = () => { if (osS.value) r.when = [{ os: osS.value, flavors: [] }]; else delete r.when; draw(); };
+        if (!editing.has(r) && filled(r)) return el('div', { className: 'apps-row apps-lab', title: 'Click to edit', onclick: () => { editing.add(r); draw(); } },
+          osB(r.when), el('code', { textContent: r.value }));
         return el('div', { className: 'apps-row' }, osS,
           t && (known[t.os]?.flavors?.length || 0) + (known[t.os]?.families?.length || 0) > 1 ? flavorsDd(t, draw) : el('span', { className: 'apps-ddsp' }),
           inp(r, 'value', { className: 'mono', placeholder }),
+          iconBtn('✓', 'Done', () => { if (filled(r)) { editing.delete(r); draw(); } }, 'icon'),
           iconBtn('✕', 'Remove', () => { l.splice(l.indexOf(r), 1); draw(); }, 'icon danger'));
       }), el('button', { className: 'linkbtn', textContent: addLabel, onclick: () => {
+        fold(l);
         const os = l.at(-1)?.when?.[0]?.os; // same OS as the last row; nothing else carried over
-        l.push(os ? { when: [{ os, flavors: [] }], value: '' } : { value: '' });
+        const nr = os ? { when: [{ os, flavors: [] }], value: '' } : { value: '' };
+        editing.add(nr); l.push(nr); // stays editable until ✓, even once it has a value
         draw();
       } }));
     };
@@ -129,22 +139,24 @@ function initApplications(panel) {
     // Type (base = null): Path always; every other feature only once added (＋ buttons, like Deployments' steps), ✕ removes it.
     // App (base = its type): only the features the type has, each with an "override" tick.
     const group = (key, title, body) => {
-      const f = APP_FEATS[key];
+      const f = APP_FEATS[key], ic = f ? el('span', { className: 'apps-ficon', textContent: f.icon }) : null;
       if (base) {
         const cb = el('input', { type: 'checkbox', checked: key in o, title: 'Override the type\'s value for this app',
-          onchange: () => { if (cb.checked) o[key] = structuredClone(base[key] ?? f?.blank() ?? []); else delete o[key]; redraw(); } });
-        return tag(key, el('section', { className: 'dcard apps-feat' }, el('header', {}, cb, f ? el('span', { className: 'apps-ficon', textContent: f.icon }) : null, el('b', { textContent: title })), key in o ? body() : null));
+          onchange: () => { if (cb.checked) { o[key] = structuredClone(base[key] ?? f?.blank() ?? []); openSecs.add(key); } else delete o[key]; redraw(); } });
+        return tag(key, foldable(key, [cb, ic, el('b', { textContent: title })], key in o && body, 'dcard apps-feat'));
       }
-      return tag(key, el('section', { className: 'dcard apps-feat' }, el('header', {}, f ? el('span', { className: 'apps-ficon', textContent: f.icon }) : null, el('b', { textContent: title }),
-        f?.hint ? el('small', { className: 'muted', textContent: f.hint }) : null, el('span', { className: 'grow' }),
-        f ? iconBtn('✕', `Remove ${title}`, () => { delete o[key]; redraw(); }, 'icon danger') : null), body()));
+      return tag(key, foldable(key, [ic, el('b', { textContent: title }), f?.hint ? el('small', { className: 'muted', textContent: f.hint }) : null, el('span', { className: 'grow' }),
+        f ? iconBtn('✕', `Remove ${title}`, () => { delete o[key]; redraw(); }, 'icon danger') : null], body, 'dcard apps-feat'));
     };
     // dup(x): the copy inserted right below x (a Duplicate button per item when given).
-    const list = (arr, add, card, dup) => el('div', { className: 'apps-list' }, ...arr.map((x, i) =>
-      el('div', { className: 'apps-item' }, card(x), el('div', { className: 'apps-itemacts' },
-        dup ? iconBtn('⧉', 'Duplicate (same settings, no name)', () => { arr.splice(i + 1, 0, dup(x)); redraw(); }, 'icon') : null,
+    const list = (arr, add, card, dup, key) => el('div', { className: 'apps-list' }, ...arr.map((x, i) => !editing.has(x) && filled(x)
+      ? el('div', { className: 'apps-item apps-lab', title: 'Click to edit', onclick: e => { if (e.target.closest('button')) return; editing.add(x); redraw(); } },
+        el('div', { className: 'grow' }, featKids(o)[key][i]), iconBtn('✕', 'Remove', () => { arr.splice(i, 1); redraw(); }, 'icon danger'))
+      : el('div', { className: 'apps-item' }, card(x), el('div', { className: 'apps-itemacts' },
+        iconBtn('✓', 'Done', () => { if (filled(x)) { editing.delete(x); redraw(); } }, 'icon'),
+        dup ? iconBtn('⧉', 'Duplicate (same settings, no name)', () => { const n = dup(x); editing.add(n); arr.splice(i + 1, 0, n); redraw(); }, 'icon') : null,
         iconBtn('✕', 'Remove', () => { arr.splice(i, 1); redraw(); }, 'icon danger')))),
-    el('button', { className: 'linkbtn', textContent: '＋ Add', onclick: () => { arr.push(add()); redraw(); } }));
+    el('button', { className: 'linkbtn', textContent: '＋ Add', onclick: () => { fold(arr); const n = add(); editing.add(n); arr.push(n); redraw(); } }));
     const has = k => (base ? k in base : k in o);
     const svcCard = v => el('div', { className: 'apps-card' }, el('div', { className: 'drow' }, inp(v, 'name', { placeholder: 'Name (optional), e.g. Web server' }),
       inp(v, 'service', { className: 'mono', placeholder: 'Service name: nginx · com.acme.agent · W3SVC', required: true })), lbl('Only on', osSel(v, 'when')));
@@ -152,12 +164,13 @@ function initApplications(panel) {
       group('path', 'Application path', () => rows(o, 'path', '/opt/myapp', '+ Application path')),
       has('osName') && group('osName', 'Application name as listed in OS', () => el('div', {}, rows(o, 'osName', 'e.g. nginx', '+ Application name'),
         el('small', { className: 'muted', textContent: 'Exactly as the server\'s Inventory → Apps (or Packages) lists it, any case. Its version is used when no Version check is set.' }))),
-      has('port') && group('port', 'TCP port', () => inp(o, 'port', { type: 'number', min: 1, max: 65535, className: 'num' })),
-      has('http') && group('http', 'HTTP check', () => el('div', { className: 'drow' }, inp(o.http, 'url', { className: 'mono w2', placeholder: 'http://localhost:8080/health' }),
+      has('port') && group('port', 'TCP port', () => edLine('port', o.port, featKids(o).port, inp(o, 'port', { type: 'number', min: 1, max: 65535, className: 'num' }))),
+      has('http') && group('http', 'HTTP check', () => edLine('http', o.http?.url, featKids(o).http, el('div', { className: 'drow' }, inp(o.http, 'url', { className: 'mono w2', placeholder: 'http://localhost:8080/health' }),
         inp(o.http, 'expectCode', { type: 'number', className: 'num', title: 'Expected status code' }),
-        inp(o.http, 'expectBody', { className: 'mono', placeholder: 'body regex (optional)' }))),
+        inp(o.http, 'expectBody', { className: 'mono', placeholder: 'body regex (optional)' })))),
       has('version') && group('version', 'Version', () => el('div', {}, rows(o.version, 'command', '{app}/bin/myapp --version', '+ Version command'),
-        lbl('Regex (over the command output or HTTP body)', inp(o.version, 'regex', { className: 'mono', placeholder: '(\\d+(\\.\\d+)+)' })))),
+        edLine('version', o.version?.regex, [el('small', { className: 'muted', textContent: 'Regex' }), badge(`/${o.version?.regex}/`)],
+          lbl('Regex (over the command output or HTTP body)', inp(o.version, 'regex', { className: 'mono', placeholder: '(\\d+(\\.\\d+)+)' }))))),
       has('logs') && group('logs', 'Logs', () => list(o.logs, () => ({ id: uid(), name: '', path: [], when: [], mode: 'load', alert: { pattern: '', level: 'error' } }), l => {
         l.alert ||= { pattern: '', level: 'error' };
         return el('div', { className: 'apps-card' }, el('div', { className: 'drow' }, inp(l, 'name', { placeholder: 'Name, e.g. Server log', required: true }),
@@ -165,13 +178,13 @@ function initApplications(panel) {
           inp(l.alert, 'pattern', { className: 'mono', placeholder: 'Alert pattern, e.g. ERROR|FATAL' }),
           sel(l.alert, 'level', { info: 'info', warn: 'warn', error: 'error' })),
         rows(l, 'path', '{app}/logs/server.log', '+ Log path'), lbl('Only on', osSel(l, 'when')));
-      }, l => ({ ...structuredClone(l), id: uid(), name: '' }))),
+      }, l => ({ ...structuredClone(l), id: uid(), name: '' }), 'logs')),
       has('processes') && group('processes', 'Processes', () => list(o.processes, () => ({ id: uid(), name: '', cmdMatch: '', when: [], min: 1 }), p =>
         el('div', { className: 'apps-card' }, el('div', { className: 'drow' }, inp(p, 'name', { placeholder: 'Name' }),
           inp(p, 'cmdMatch', { className: 'mono', placeholder: 'Command-line match, e.g. myapp-worker' }),
-          lbl('min', inp(p, 'min', { type: 'number', min: 0, className: 'num' }))), lbl('Only on', osSel(p, 'when'))))),
+          lbl('min', inp(p, 'min', { type: 'number', min: 0, className: 'num' }))), lbl('Only on', osSel(p, 'when'))), undefined, 'processes')),
       has('services') && group('services', 'Services', () => list(o.services, () => ({ id: uid(), name: '', service: '', when: [] }), svcCard,
-        v => ({ ...structuredClone(v), id: uid(), name: '' }))),
+        v => ({ ...structuredClone(v), id: uid(), name: '' }), 'services')),
     ].filter(Boolean);
     // Sections in the order the features were added (object key order: a newly added one lands at the bottom); path first.
     const order = Object.keys(base || o).filter(k => k !== 'path');
@@ -180,7 +193,7 @@ function initApplications(panel) {
     const missing = Object.entries(APP_FEATS).filter(([k]) => !(k in o));
     return [...out, missing.length ? el('div', { className: 'dstepadd apps-addfeat' },
       el('span', { className: 'muted', textContent: out.length > 1 ? 'Add a feature:' : 'Add the first feature:' }),
-      ...missing.map(([k, f]) => el('button', { title: f.hint || '', onclick: () => { o[k] = f.blank(); redraw(); } }, el('span', { textContent: f.icon }), ` ${f.title}`))) : null];
+      ...missing.map(([k, f]) => el('button', { title: f.hint || '', onclick: () => { o[k] = f.blank(); if (Array.isArray(o[k])) o[k].forEach(x => editing.add(x)); openSecs.add(k); redraw(); } }, el('span', { textContent: f.icon }), ` ${f.title}`))) : null];
   }
   // Drop empty rows / alerts before saving (the engine ignores them anyway).
   const clean = o => {
@@ -224,7 +237,7 @@ function initApplications(panel) {
     const body = cur ? typeEditor() : tab === 'apps' ? appsTab() : tab === 'types' ? typesTab() : familiesTab();
     root.replaceChildren(tabs, el('div', { className: 'apps-body' }, body));
   }
-  const open = (kind, item) => { cur = { kind, item: kind === 'types' ? pruneFeats(structuredClone(item)) : structuredClone(item) }; render(); };
+  const open = (kind, item) => { openSecs.clear(); if (!item.id) openSecs.add('head').add('path'); cur = { kind, item: kind === 'types' ? pruneFeats(structuredClone(item)) : structuredClone(item) }; render(); };
 
   function chip(app, s, short) { // short: without the server name (the row already shows it)
     const i = s.appInfo?.[app.id];
@@ -247,23 +260,34 @@ function initApplications(panel) {
   const whenTxt = w => (w?.length ? w.map(tLabel).join(' / ') : 'All');
   const perOs = l => (l || []).filter(r => r.value).map(r => `${whenTxt(r.when)}: ${r.value}`).join(' · ');
   // Summary: one tile per configured feature (icon, title, compact content); OS-specific values carry an OS badge.
+  const osB = w => el('span', { className: 'apps-osb' + (w?.length ? '' : ' all'), textContent: whenTxt(w) });
+  const perOsEls = l => (l || []).filter(r => String(r.value).trim()).map(r => el('div', { className: 'apps-sline' }, osB(r.when), el('code', { textContent: r.value })));
+  const line = (main, ...extra) => el('div', { className: 'apps-sline' }, typeof main === 'string' ? el('span', { textContent: main }) : main, ...extra.filter(Boolean));
+  const badge = (t, cls = '') => el('span', { className: 'apps-sbadge ' + cls, textContent: t });
+  // Content of each feature as a list of lines (logs / processes / services: one per item, same order as the data).
+  const featKids = c => ({
+    path: perOsEls(c.path), osName: perOsEls(c.osName),
+    port: c.port ? [line(el('code', { textContent: `localhost:${c.port}` }))] : [],
+    http: c.http?.url ? [line(el('code', { textContent: c.http.url })), line(badge(`expect ${c.http.expectCode || 200}`, 'ok'), c.http.expectBody && badge(`/${c.http.expectBody}/`))] : [],
+    version: [...perOsEls(c.version?.command), ...(c.version?.regex ? [line(badge(`/${c.version.regex}/`))] : [])],
+    logs: (c.logs || []).map(l => line(el('b', { textContent: l.name || '(no name)' }), badge({ load: 'load', tail: '● tail', record: '⏺ record', none: 'off' }[l.mode || 'none'], l.mode),
+      l.alert?.pattern && badge(`🔔 /${l.alert.pattern}/`, l.alert.level), l.when?.length ? osB(l.when) : null)),
+    processes: (c.processes || []).map(x => line(el('b', { textContent: x.name || x.cmdMatch }), badge(`≥ ${x.min ?? 1}`), x.when?.length ? osB(x.when) : null)),
+    services: (c.services || []).map(v => line(el('b', { textContent: v.name || v.service }), v.name ? el('code', { textContent: v.service }) : null, v.when?.length ? osB(v.when) : null)),
+  });
+  // Section card (no folding: rows/lines inside show as labels and open one at a time).
+  const foldable = (key, head, body, cls) => el('section', { className: cls }, el('header', { className: 'apps-fh' }, ...head), body ? body() : null);
+  // A single-value line: a label (click → edit just this line) unless empty or opened; ✓ turns it back. openSecs holds the opened line keys.
+  const edLine = (key, has, label, edit) => !openSecs.has(key) && has
+    ? el('div', { className: 'apps-row apps-lab', title: 'Click to edit', onclick: e => { if (e.target.closest('button')) return; openSecs.add(key); render(); } }, ...label.filter(Boolean))
+    : el('div', { className: 'apps-row apps-edl' }, edit, iconBtn('✓', 'Done', () => { openSecs.delete(key); render(); }, 'icon'));
   function summary(c) {
-    const osB = w => el('span', { className: 'apps-osb' + (w?.length ? '' : ' all'), textContent: whenTxt(w) });
-    const perOsEls = l => (l || []).filter(r => String(r.value).trim()).map(r => el('div', { className: 'apps-sline' }, osB(r.when), el('code', { textContent: r.value })));
-    const line = (main, ...extra) => el('div', { className: 'apps-sline' }, typeof main === 'string' ? el('span', { textContent: main }) : main, ...extra.filter(Boolean));
-    const badge = (t, cls = '') => el('span', { className: 'apps-sbadge ' + cls, textContent: t });
+    const K = featKids(c);
     const tile = (icon, title, kids, wide) => (kids.length ? el('div', { className: 'apps-stile' + (wide ? ' wide' : '') },
       el('header', {}, el('span', { className: 'apps-ficon', textContent: icon }), el('b', { textContent: title }), el('small', { textContent: kids.length > 1 ? String(kids.length) : '' })), ...kids) : null);
     const tiles = [
-      tile('📁', 'Application path', perOsEls(c.path), true),
-      tile('📦', 'Installed name', perOsEls(c.osName)),
-      tile('🔌', 'TCP port', c.port ? [line(el('code', { textContent: `localhost:${c.port}` }))] : []),
-      tile('🌐', 'HTTP check', c.http?.url ? [line(el('code', { textContent: c.http.url })), line(badge(`expect ${c.http.expectCode || 200}`, 'ok'), c.http.expectBody && badge(`/${c.http.expectBody}/`))] : []),
-      tile('🏷', 'Version', [...perOsEls(c.version?.command), ...(c.version?.regex ? [line(badge(`/${c.version.regex}/`))] : [])]),
-      tile('📄', 'Logs', (c.logs || []).map(l => line(el('b', { textContent: l.name || '(no name)' }), badge({ load: 'load', tail: '● tail', record: '⏺ record', none: 'off' }[l.mode || 'none'], l.mode),
-        l.alert?.pattern && badge(`🔔 /${l.alert.pattern}/`, l.alert.level), l.when?.length ? osB(l.when) : null)), true),
-      tile('⚙️', 'Processes', (c.processes || []).map(x => line(el('b', { textContent: x.name || x.cmdMatch }), badge(`≥ ${x.min ?? 1}`), x.when?.length ? osB(x.when) : null))),
-      tile('🛎', 'Services', (c.services || []).map(v => line(el('b', { textContent: v.name || v.service }), v.name ? el('code', { textContent: v.service }) : null, v.when?.length ? osB(v.when) : null))),
+      tile('📁', 'Application path', K.path, true), tile('📦', 'Installed name', K.osName), tile('🔌', 'TCP port', K.port), tile('🌐', 'HTTP check', K.http),
+      tile('🏷', 'Version', K.version), tile('📄', 'Logs', K.logs, true), tile('⚙️', 'Processes', K.processes), tile('🛎', 'Services', K.services),
     ].filter(Boolean);
     return el('div', { className: 'apps-sum' },
       el('div', { className: 'apps-sumhead' }, badge(`⏱ every ${c.intervalSec || 300}s`), badge(`${tiles.length} feature${tiles.length === 1 ? '' : 's'}`)),
@@ -424,10 +448,13 @@ function initApplications(panel) {
         ...names.slice(0, 12).map(n => el('span', { className: 'apps-sbadge', textContent: n })), names.length > 12 ? el('small', { className: 'muted', textContent: `+${names.length - 12} more` }) : null);
     }).catch(() => {});
     const nameRows = el('div', { className: 'apps-rlist' });
-    const paintNames = () => nameRows.replaceChildren(...r.names.map((x, i) => el('div', { className: 'apps-row' },
+    const paintNames = () => nameRows.replaceChildren(...r.names.map((x, i) => !editing.has(x) && filled(x)
+      ? el('div', { className: 'apps-row apps-lab', title: 'Click to edit', onclick: () => { editing.add(x); paintNames(); } }, badge(x.mode === 'exact' ? 'Exact name' : 'Name contains'), el('code', { textContent: x.value }))
+      : el('div', { className: 'apps-row' },
       sel(x, 'mode', { contains: 'Name contains', exact: 'Exact name' }), inp(x, 'value', { placeholder: 'e.g. web-' }),
+      iconBtn('✓', 'Done', () => { if (filled(x)) { editing.delete(x); paintNames(); } }, 'icon'),
       iconBtn('✕', 'Remove', () => { r.names.splice(i, 1); paintNames(); refresh(); }, 'icon danger'))),
-    el('button', { className: 'linkbtn', textContent: '+ Name rule', onclick: () => { r.names.push({ mode: 'contains', value: '' }); paintNames(); } }));
+    el('button', { className: 'linkbtn', textContent: '+ Name rule', onclick: () => { fold(r.names); const n = { mode: 'contains', value: '' }; editing.add(n); r.names.push(n); paintNames(); } }));
     paintNames();
     nameRows.addEventListener('input', refresh); nameRows.addEventListener('change', refresh);
     const ips = el('textarea', { className: 'mono', rows: 3, placeholder: '10.0.0.5\n10.0.0.0/24\n10.0.0.10-10.0.0.40', value: r.ips.join('\n') });
@@ -436,16 +463,20 @@ function initApplications(panel) {
     os.addEventListener('click', () => setTimeout(refresh, 0)); // chips added / removed
     refresh();
 
+    const fam = doc.families.find(x => x.id === t.familyId);
+    const headSum = () => el('div', { className: 'apps-fsum' }, el('b', { textContent: t.name || '(no name)' }), badge(`⏱ every ${t.intervalSec || 300}s`), badge(fam ? `Family: ${fam.name}` : 'No family'),
+      badge(`${ownIds(t).length} server${ownIds(t).length === 1 ? '' : 's'} by hand`));
     return el('div', { className: 'deditor' }, bar(t, 'types'),
-      el('section', { className: 'dcard' }, el('div', { className: 'drow' }, lbl('Name', inp(t, 'name', { placeholder: 'e.g. Java service' })),
+      foldable('head', [el('span', { className: 'apps-ficon', textContent: '🧩' }), el('b', { textContent: 'Application' })], () => el('div', { className: 'apps-fbody' }, edLine('head', t.name, [...headSum().children], el('div', { className: 'drow' }, lbl('Name', inp(t, 'name', { placeholder: 'e.g. Java service' })),
         lbl('Check every (s)', inp(t, 'intervalSec', { type: 'number', min: 10, className: 'num' })),
-        lbl('Family', sel(t, 'familyId', { '': '— none —', ...Object.fromEntries(doc.families.map(x => [x.id, x.name])) }))),
-        el('small', { className: 'muted', textContent: `${ownIds(t).length} servers picked by hand: add or remove them in Application - Servers (＋ Add servers).` })),
+        lbl('Family', sel(t, 'familyId', { '': '— none —', ...Object.fromEntries(doc.families.map(x => [x.id, x.name])) })))),
+        el('small', { className: 'muted', textContent: `${ownIds(t).length} servers picked by hand: add or remove them in Application - Servers (＋ Add servers).` })), 'dcard'),
       ...fields(t, null, render),
-      el('section', { className: 'dcard apps-feat' }, el('header', {}, el('span', { className: 'apps-ficon', textContent: '🎯' }), el('b', { textContent: 'Assign servers automatically' }),
-        el('small', { className: 'muted', textContent: 'every filled criterion must match; any line inside one may' })),
+      foldable('rules', [el('span', { className: 'apps-ficon', textContent: '🎯' }), el('b', { textContent: 'Assign servers automatically' }),
+        el('small', { className: 'muted', textContent: 'every filled criterion must match; any line inside one may' })], () => el('div', { className: 'apps-fbody' },
         lbl('OS type', os), el('div', { className: 'apps-f' }, el('small', { className: 'muted', textContent: 'Server name' }), nameRows),
-        lbl('IP — one per line: an address, a CIDR (10.0.0.0/24) or a range (10.0.0.10-10.0.0.40)', ips), preview));
+        edLine('ips', r.ips.length, [el('small', { className: 'muted', textContent: 'IP' }), ...r.ips.map(x => el('code', { textContent: x }))],
+          lbl('IP — one per line: an address, a CIDR (10.0.0.0/24) or a range (10.0.0.10-10.0.0.40)', ips)), preview), 'dcard apps-feat'));
   }
   function familiesTab() {
     const fam = structuredClone(doc.families);
@@ -455,10 +486,11 @@ function initApplications(panel) {
       el('button', { className: 'primary', textContent: 'Save', onclick: () => persist({ ...doc, families: fam.filter(f => f.name.trim()) }) })));
   }
 
+  let paintQueued = false;
   api.apps.onStatus(({ serverId, appId, info }) => {
     const s = servers.find(x => x.id === serverId);
     if (s) (s.appInfo ||= {})[appId] = info;
-    if (!cur && tab === 'apps') render();
+    if (!cur && tab === 'apps' && !paintQueued) { paintQueued = true; requestAnimationFrame(() => { paintQueued = false; if (!cur && tab === 'apps') render(); }); } // one repaint per frame, not per server
   });
   load();
   return { reload: load };

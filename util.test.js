@@ -172,6 +172,11 @@ test('script variables: parse, local over global, unknown and go templates left 
   assert.strictEqual(scriptKeys('df -h'), 'df -h\r');
   assert.strictEqual(scriptKeys('df -h', { confirm: true }), 'df -h');
   assert.strictEqual(scriptKeys('a\nb', { root: true }), "sudo sh -s <<'ERATERM_SCRIPT'\ra\rb\rERATERM_SCRIPT\r");
+  // PowerShell: one line, the script round-trips as UTF-16LE base64, root ignored
+  const ps = scriptKeys('Get-Date\né', { powershell: true, root: true });
+  const m = ps.match(/^powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ([A-Za-z0-9+/=]+)\r$/);
+  assert.ok(m);
+  assert.strictEqual(Buffer.from(m[1], 'base64').toString('utf16le'), 'Get-Date\né');
 });
 
 test('script variables: environment layer and {{envkey.name}}', () => {

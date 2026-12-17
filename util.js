@@ -216,9 +216,16 @@ function fillVars(text, local = {}, global = {}, env = {}, byKey = {}) {
   return { text: out, missing: [...missing] };
 }
 // What Run types into a terminal for a script (variables already filled in).
-function scriptKeys(body, { root = false, confirm = false } = {}) {
+function scriptKeys(body, { root = false, confirm = false, powershell = false } = {}) {
   body = String(body).replace(/\r\n/g, '\n').trimEnd();
   const end = confirm ? '' : '\r'; // confirm: leave the last line unsent so the user's Enter runs it
+  // PowerShell: one line that works from cmd, PowerShell or sh (same as winlogs.js); root does not apply.
+  // ponytail: the whole script sits on one command line, so very long scripts can hit the shell's line limit.
+  if (powershell) {
+    let utf16 = '';
+    for (let i = 0; i < body.length; i++) { const c = body.charCodeAt(i); utf16 += String.fromCharCode(c & 255, c >> 8); }
+    return `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ${btoa(utf16)}${end}`;
+  }
   if (!body.includes('\n') && !root) return body + end;
   // multi-line (or root): feed through a heredoc so blocks/functions run as one script
   const nl = body.indexOf('\n');

@@ -38,7 +38,7 @@ contextBridge.exposeInMainWorld('api', {
     pickLogDir: cur => ipcRenderer.invoke('settings:pickLogDir', cur),
     pickKeyFile: cur => ipcRenderer.invoke('settings:pickKeyFile', cur),
     saveRecording: (name, text) => ipcRenderer.invoke('rec:save', name, text), // -> saved file path (in the logs & recordings folder)
-    setAvail: a => ipcRenderer.invoke('settings:setAvail', a), // { on, intervalSec, notifyApp, notifyOs }
+    setAvail: a => ipcRenderer.invoke('settings:setAvail', a), // { on, intervalSec, notifyApp, notifyOs, followEnv }
     setRdpClient: c => ipcRenderer.invoke('settings:setRdpClient', c), // 'freerdp' | 'windowsapp'
   },
   envs: {
@@ -82,6 +82,7 @@ contextBridge.exposeInMainWorld('api', {
   },
   avail: {
     get: () => ipcRenderer.invoke('avail:get'),
+    scope: ids => ipcRenderer.invoke('avail:scope', ids), // null = every server
     onUpdate: on('avail:update'),
   },
   actions: {

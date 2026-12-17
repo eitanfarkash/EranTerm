@@ -1467,6 +1467,8 @@ button.icon.star.on .ti { fill: currentColor; }
 .treepop .grprow .grpmute { margin-right: 0; }
 .treepop .gacts { display: none; } /* group / environment management stays on the All Servers page */
 .treepop .tpbody { overflow-x: hidden; }
+.treepop .tpnew { margin-top: 6px; text-align: left; }
+.treepop .tpnew[hidden] { display: none; }
 
 /* Server form: IP + port on one line (port fits 5 digits); run script on connect: filters above, script + Run once below */
 #serverDlg .two.hp { grid-template-columns: minmax(0, 1fr) auto; }
@@ -1752,3 +1754,51 @@ dialog.apps-pick label.bcitem b { font-weight: 500; }
 #actDlg .tglist input { width: auto; flex: none; margin: 0; }
 .tglist label span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tglist small { color: var(--muted); }
+
+/* Server → Applications card: status stripe, issue line, Compact / Large size */
+.sacard { overflow: hidden; }
+.sacard::before { content: ''; position: absolute; inset: 0 auto 0 0; width: 3px; background: var(--st); opacity: .85; }
+.sasize > button { height: 26px; padding: 0 10px; border: 0; border-radius: 0; background: transparent; color: var(--muted); font-size: 12px; }
+.sasize > button + button { border-left: 1px solid var(--line); }
+.sasize > button.on { background: var(--accent-dim); color: var(--accent); }
+.saissues { display: flex; flex-wrap: wrap; gap: 4px; }
+.saissues span { font-size: 11.5px; padding: 2px 8px; border-radius: 999px; color: var(--st); background: color-mix(in srgb, var(--st) 12%, transparent); }
+.saprocs .saproc { padding: 1px 8px; border-radius: 999px; background: var(--bg); border: 1px solid var(--line); }
+.sarecent { display: flex; flex-direction: column; gap: 3px; padding-top: 8px; border-top: 1px dashed var(--line); }
+.sarecent > span { font-size: 9.5px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin-bottom: 2px; }
+.sanote { display: flex; align-items: center; gap: 8px; font-size: 12px; min-width: 0; }
+.sanote i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.sanote.warn i { background: var(--warn); } .sanote.error i { background: var(--error); }
+.sanote b { font-weight: 500; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sanote small { color: var(--muted); flex: none; }
+.sacards.big { grid-template-columns: repeat(auto-fill, minmax(520px, 1fr)); gap: 16px; }
+.sacards.big .sacard { padding: 18px 22px 12px; gap: 14px; }
+.sacards.big .satitle b { font-size: 17px; }
+.sacards.big .satitle small { font-size: 12.5px; }
+.sacards.big .sadot { width: 12px; height: 12px; }
+.sacards.big .satile { padding: 10px 12px; }
+.sacards.big .satile b { font-size: 18px; }
+.sacards.big .sadet { grid-template-columns: 96px minmax(0, 1fr); font-size: 13px; }
+.sacards.big .sadet > span:last-child { white-space: normal; overflow-wrap: anywhere; }
+.sacards.big footer { font-size: 11.5px; }
+
+/* Applications editor: floating Save/Cancel bar, row labels, foldable sections */
+.apps-body > .deditor { overflow: visible; flex: none; } /* the scroller is .apps-root, so the sticky bar sticks there */
+.apps-body > .deditor > .dhead { top: -4px; background: var(--panel); padding: 8px 6px; margin: 0 -4px; box-shadow: 0 3px 8px #0006; border-radius: 0 0 8px 8px; z-index: 5; }
+.apps-fh { cursor: pointer; user-select: none; }
+.apps-chev { width: 14px; flex: none; color: var(--muted); text-align: center; }
+.apps-fsum { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding-left: 22px; }
+.apps-fsum > .apps-sline { flex-basis: 100%; }
+.apps-fbody { display: flex; flex-direction: column; gap: 8px; }
+.apps-lab { align-items: center; cursor: pointer; border: 1px solid var(--line); border-radius: 6px; background: var(--panel2); padding: 4px 8px; min-width: 0; }
+.apps-lab:hover { border-color: var(--accent); }
+.apps-lab code { font-size: 11.5px; overflow-wrap: anywhere; }
+
+/* Applications editor: no folding; sections only as wide as their content (min ~half the old width), lines open one at a time */
+.apps-fh { cursor: default; }
+.apps-body > .deditor > section.dcard { align-self: flex-start; width: fit-content; min-width: min(100%, 440px); max-width: 100%; box-sizing: border-box; }
+.apps-edl { align-items: center; }
+/* Label badges + flavor dropdowns: green */
+.apps-osb, .apps-osb.all { color: #3ecf8e; background: #3ecf8e22; }
+.apps-dd > summary { color: #3ecf8e; background: #3ecf8e1a; border-color: #3ecf8e66; }
+.apps-dd > summary::after { color: #3ecf8e; }

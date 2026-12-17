@@ -216,7 +216,7 @@ const AUDIT = {
   'settings:setActions': a => ({ action: 'settings.actionLog', detail: `max age ${a.actMaxDays ? a.actMaxDays + ' days' : 'forever'} · max ${a.actMaxMB} MB` }),
   'settings:setAi': a => ({ action: 'settings.ai', detail: `${a.provider}${a.model ? ' · ' + a.model : ''}${a.key ? ' · new key' : ''}` }),
   'settings:setRdpClient': c => ({ action: 'settings.rdpClient', detail: c }),
-  'settings:setAvail': a => ({ action: 'settings.keepAlive', detail: `${onOff(a.on)} · every ${a.intervalSec}s · notify ${[a.notifyApp && 'app', a.notifyOs && 'OS'].filter(Boolean).join('+') || 'none'}` }),
+  'settings:setAvail': a => ({ action: 'settings.keepAlive', detail: `${onOff(a.on)} · every ${a.intervalSec}s · notify ${[a.notifyApp && 'app', a.notifyOs && 'OS'].filter(Boolean).join('+') || 'none'}${a.followEnv ? ' · selected environment only' : ''}` }),
   'account:signIn': () => ({ action: 'account.signIn' }),
   'account:backupNow': () => ({ action: 'account.backup' }),
   'account:restore': () => ({ action: 'account.restore' }),
@@ -1405,7 +1405,7 @@ const probePort = (host, port, ms = 2000) => new Promise(resolve => {
 });
 const availSettings = () => {
   const a = readJson('settings.json', {}).avail || {};
-  return { on: a.on !== false, intervalSec: Math.max(10, Number(a.intervalSec) || 60), notifyApp: !!a.notifyApp, notifyOs: a.notifyOs !== false };
+  return { on: a.on !== false, intervalSec: Math.max(10, Number(a.intervalSec) || 60), notifyApp: !!a.notifyApp, notifyOs: a.notifyOs !== false, followEnv: !!a.followEnv };
 };
 // Ports behind each Home button. Desktop of an SSH server with unknown OS: RDP or VNC, whichever answers.
 const DESK_PORTS = { windows: [3389], macos: [5900], linux: [5900], unix: [5900] };
@@ -1420,10 +1420,11 @@ async function probeServer(s) {
 }
 const avail = {}; // serverId -> { server, ssh, desk, at }
 let availTimer, availRun = 0;
+let availScope = new Set(); // server ids of the environment picked in the switcher; null = All environments. Empty until the window reports it, so startup probes nothing outside it
 async function probeAll() {
   const run = ++availRun; // a newer run (settings / server change) wins
   const st = availSettings();
-  const list = st.on ? servers().filter(s => !s.noProbe) : [];
+  const list = st.on ? servers().filter(s => !s.noProbe && (!st.followEnv || !availScope || availScope.has(s.id))) : [];
   const res = await Promise.all(list.map(async s => [s.id, await probeServer(s)]));
   if (run !== availRun) return;
   for (const k of Object.keys(avail)) delete avail[k];
@@ -1439,6 +1440,12 @@ function scheduleAvail() {
     .finally(() => { availTimer = setTimeout(scheduleAvail, availSettings().intervalSec * 1000); });
 }
 ipcMain.handle('avail:get', () => avail);
+ipcMain.handle('avail:scope', (_e, ids) => { // switcher changed: probe only that environment's servers, now
+  const next = ids ? new Set(ids) : null;
+  if (JSON.stringify(next && [...next].sort()) === JSON.stringify(availScope && [...availScope].sort())) return;
+  availScope = next;
+  scheduleAvail();
+});
 ipcMain.handle('settings:setRdpClient', (_e, c) => {
   if (c !== 'freerdp' && c !== 'windowsapp') throw new Error('Unknown RDP client');
   setRdpClient(c);
@@ -1446,8 +1453,8 @@ ipcMain.handle('settings:setRdpClient', (_e, c) => {
   if (!BREW) throw new Error('FreeRDP needs Homebrew. Install it from brew.sh, or run: brew install freerdp');
   return startFreerdpInstall();
 });
-ipcMain.handle('settings:setAvail', (_e, { on, intervalSec, notifyApp, notifyOs }) => {
-  writeJson('settings.json', { ...readJson('settings.json', {}), avail: { on: !!on, intervalSec: Math.max(10, Number(intervalSec) || 60), notifyApp: !!notifyApp, notifyOs: !!notifyOs } });
+ipcMain.handle('settings:setAvail', (_e, { on, intervalSec, notifyApp, notifyOs, followEnv }) => {
+  writeJson('settings.json', { ...readJson('settings.json', {}), avail: { on: !!on, intervalSec: Math.max(10, Number(intervalSec) || 60), notifyApp: !!notifyApp, notifyOs: !!notifyOs, followEnv: !!followEnv } });
   scheduleAvail();
 });
 
@@ -1482,6 +1489,7 @@ const cleanScript = sc => ({
   tags: cleanTags(sc.tags),
   root: !!sc.root,
   confirm: !!sc.confirm,
+  powershell: !!sc.powershell,
   vars: cleanVars(sc.vars),
 });
 const userScripts = () => {
@@ -1983,7 +1991,8 @@ function appsData() {
   return { ...raw, apps: raw.types.map(t => ({ id: t.id, name: t.name, typeId: t.id, familyId: t.familyId || '', serverIds: t.serverIds || [], listId: t.listId || '', rules: t.rules, overrides: {} })) };
 }
 // An app's servers: its own (direct) or those of the Servers List it uses.
-const appServerIds = (doc, a) => apps.assignedIds(doc, a, servers()); // own / list servers + the ones its rules match
+// list: a servers() snapshot when calling it in a loop (servers() reads and merges files on every call).
+const appServerIds = (doc, a, list = servers()) => apps.assignedIds(doc, a, list); // own / list servers + the ones its rules match
 const writeApps = doc => writeJson('applications.json', doc);
 const sysOfServer = (s, os) => ({ os: os || s?.os || '', osFlavor: s?.osFlavor || '', osLike: s?.osLike || '', osVersion: s?.osVersion || '' });
 // OS facts of an open connection: stored on the server, fetched (and stored) when missing.
@@ -2036,18 +2045,18 @@ async function checkApp(app, server) {
 }
 let appsEnabled = false;
 const appsRunning = new Set(), appsTried = new Map(); // serverId running; `${serverId}/${appId}` -> last attempt
-const appsDue = new Set(); // app ids whose configuration changed: checked at the next tick, whatever the interval
+const appsDue = new Set(); // `${serverId}/${appId}` whose configuration or binding changed: checked at the next tick, whatever the interval
 async function appsTick() {
   if (!appsEnabled) return;
-  const doc = appsData(), now = Date.now();
+  const doc = appsData(), now = Date.now(), all = servers();
   const byServer = new Map();
-  for (const a of doc.apps) for (const sid of appServerIds(doc, a)) {
-    const sv = servers().find(x => x.id === sid);
+  for (const a of doc.apps) for (const sid of appServerIds(doc, a, all)) {
+    const sv = all.find(x => x.id === sid);
     const every = (doc.types.find(t => t.id === a.typeId)?.intervalSec || 300) * 1000;
-    if (!sv || sv.type === 'rdp' || appsRunning.has(sid) || !appsDue.has(a.id) && now - Math.max(sv.appInfo?.[a.id]?.at || 0, appsTried.get(`${sid}/${a.id}`) || 0) < every) continue;
+    if (!sv || sv.type === 'rdp' || appsRunning.has(sid) || !appsDue.has(`${sid}/${a.id}`) && now - Math.max(sv.appInfo?.[a.id]?.at || 0, appsTried.get(`${sid}/${a.id}`) || 0) < every) continue;
     byServer.set(sid, [...(byServer.get(sid) || []), a]);
   }
-  for (const list of byServer.values()) for (const a of list) appsDue.delete(a.id);
+  for (const [sid, list] of byServer) for (const a of list) appsDue.delete(`${sid}/${a.id}`);
   for (const [sid, list] of byServer) { // servers in parallel, the checks of one server one after another
     appsRunning.add(sid);
     (async () => {
@@ -2097,26 +2106,35 @@ async function startBg(connId, serverId, app, log) {
   return id;
 }
 // matched: servers each set's rules pick right now (shown in the UI, never saved).
-const withMatched = doc => ({ ...doc, apps: doc.apps.map(a => ({ ...a, matched: servers().filter(s => s.type !== 'rdp' && apps.ruleMatch(a.rules, s)).map(s => s.id) })) });
+const withMatched = (doc, all = servers()) => ({ ...doc, apps: doc.apps.map(a => ({ ...a, matched: all.filter(s => s.type !== 'rdp' && apps.ruleMatch(a.rules, s)).map(s => s.id) })) });
 ipcMain.handle('apps:list', () => withMatched(appsData()));
 ipcMain.handle('apps:matchRules', (_e, rules) => servers().filter(s => s.type !== 'rdp' && apps.ruleMatch(rules, s)).map(s => s.id));
 // Saving pushes the change to every server it touches: changed apps are re-checked now, status of apps no longer
 // bound is dropped, and open server pages re-read their app logs (apps:changed -> connectLogs resyncs the tails).
-const appSig = (doc, a) => JSON.stringify([doc.types.find(t => t.id === a.typeId) || null, a, appServerIds(doc, a)]);
+const noIds = ({ serverIds, listId, rules, matched, ...rest } = {}) => rest; // what a check runs, without who it runs on
+const cfgSig = (doc, a) => JSON.stringify([noIds(doc.types.find(t => t.id === a.typeId)), noIds(a)]);
 ipcMain.handle('apps:save', (_e, next) => {
   const prev = appsData();
   const { apps: _derived, ...store } = next; // apps (and their matched) are derived, never stored
   writeApps(store);
-  const doc = appsData();
-  for (const a of doc.apps) { const was = prev.apps.find(x => x.id === a.id); if (!was || appSig(prev, was) !== appSig(doc, a)) appsDue.add(a.id); }
-  for (const sv of servers()) {
-    const bound = new Set(doc.apps.filter(a => appServerIds(doc, a).includes(sv.id)).map(a => a.id));
-    const info = sv.appInfo || {}, keep = Object.fromEntries(Object.entries(info).filter(([id]) => bound.has(id)));
-    if (Object.keys(keep).length !== Object.keys(info).length) patchServer(sv.id, { appInfo: keep });
+  const doc = appsData(), all = servers();
+  // Configuration changed: re-check every server of the app. Only its servers changed: just the newly bound ones.
+  for (const a of doc.apps) {
+    const was = prev.apps.find(x => x.id === a.id), ids = appServerIds(doc, a, all);
+    const before = was && cfgSig(prev, was) === cfgSig(doc, a) ? new Set(appServerIds(prev, was, all)) : new Set();
+    for (const sid of ids) if (!before.has(sid)) appsDue.add(`${sid}/${a.id}`);
   }
-  appsTick().catch(() => {});
-  send('apps:changed');
-  return withMatched(doc);
+  const boundIds = new Map(doc.apps.map(a => [a.id, new Set(appServerIds(doc, a, all))]));
+  let pruned = false;
+  const kept = all.map(sv => {
+    const info = sv.appInfo || {}, keep = Object.fromEntries(Object.entries(info).filter(([id]) => boundIds.get(id)?.has(sv.id)));
+    if (Object.keys(keep).length === Object.keys(info).length) return sv;
+    pruned = true;
+    return { ...sv, appInfo: keep };
+  });
+  if (pruned) writeServers(kept); // one write, not one per server
+  setImmediate(() => { appsTick().catch(() => {}); send('apps:changed'); }); // answer the save first
+  return withMatched(doc, all);
 });
 ipcMain.handle('apps:known', () => apps.KNOWN_OS);
 ipcMain.handle('apps:matching', (_e, when, ids) => (ids || []).filter(id => { const s = servers().find(x => x.id === id); return s && apps.appliesTo(when, sysOfServer(s)); }));
