@@ -1377,6 +1377,11 @@ button.icon:has(.tbi):hover { color: var(--accent); }
 #serverRows tr[draggable="true"] { cursor: grab; }
 #serverRows tr.dragging { opacity: .45; }
 #serverRows tr.over td { box-shadow: inset 0 0 0 2px var(--accent); }
+/* a dragged server lands above / below this row */
+:is(#serverRows, .envsrvtbl) tr.ins-before td { box-shadow: inset 0 2px 0 var(--accent); }
+:is(#serverRows, .envsrvtbl) tr.ins-after td { box-shadow: inset 0 -2px 0 var(--accent); }
+.envcols .it.ins-before { box-shadow: 0 -2px 0 var(--accent); }
+.envcols .it.ins-after { box-shadow: 0 2px 0 var(--accent); }
 
 /* ---- Option A look (mockup): Tabler icons, toolbar with search first, bordered square buttons, tree in a panel ---- */
 .ti { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; vertical-align: middle; flex: none; }
