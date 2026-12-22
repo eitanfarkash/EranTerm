@@ -20,7 +20,7 @@ contextBridge.exposeInMainWorld('api', {
   },
   groups: {
     list: () => ipcRenderer.invoke('groups:list'),
-    save: (oldName, name, color, env) => ipcRenderer.invoke('groups:save', oldName, name, color, env),
+    save: (oldName, name, color, env, parent) => ipcRenderer.invoke('groups:save', oldName, name, color, env, parent),
     colors: () => ipcRenderer.invoke('groups:colors'),
     delete: name => ipcRenderer.invoke('groups:delete', name),
   },
@@ -38,11 +38,11 @@ contextBridge.exposeInMainWorld('api', {
     pickLogDir: cur => ipcRenderer.invoke('settings:pickLogDir', cur),
     pickKeyFile: cur => ipcRenderer.invoke('settings:pickKeyFile', cur),
     saveRecording: (name, text) => ipcRenderer.invoke('rec:save', name, text), // -> saved file path (in the logs & recordings folder)
-    setAvail: a => ipcRenderer.invoke('settings:setAvail', a), // { on, intervalSec, notifyApp, notifyOs }
+    setAvail: a => ipcRenderer.invoke('settings:setAvail', a), // { on, intervalSec, notifyApp, notifyOs, followEnv }
     setRdpClient: c => ipcRenderer.invoke('settings:setRdpClient', c), // 'freerdp' | 'windowsapp'
   },
   envs: {
-    list: () => ipcRenderer.invoke('envs:list'), // { list: [{ id, key, name, color, shared, builtin, readOnly, vars }], groups: { name: envId } }
+    list: () => ipcRenderer.invoke('envs:list'), // { list: [{ id, key, name, color, shared, builtin, readOnly, vars }], groups: { name: envId }, parents: { name: parent group } }
     save: env => ipcRenderer.invoke('envs:save', env), // returns the id
     delete: id => ipcRenderer.invoke('envs:delete', id),
     yamlPick: () => ipcRenderer.invoke('envs:yamlPick'), // path, or '' when canceled
@@ -56,6 +56,7 @@ contextBridge.exposeInMainWorld('api', {
     syncNow: () => ipcRenderer.invoke('account:syncNow'),
     backupNow: () => ipcRenderer.invoke('account:backupNow'),
     restore: () => ipcRenderer.invoke('account:restore'),
+    lastBackup: () => ipcRenderer.invoke('account:lastBackup'), // { updatedAt, version, files } of the last upload
     setBackup: b => ipcRenderer.invoke('account:setBackup', b), // { onChange, periodic, every: 'day' | 'week' }
     onChanged: on('cloud:changed'), // team or synced config changed: reload lists
   },
@@ -82,6 +83,7 @@ contextBridge.exposeInMainWorld('api', {
   },
   avail: {
     get: () => ipcRenderer.invoke('avail:get'),
+    scope: ids => ipcRenderer.invoke('avail:scope', ids), // null = every server
     onUpdate: on('avail:update'),
   },
   actions: {

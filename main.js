@@ -15,7 +15,7 @@ const winlogs = require('./winlogs');
 const { invCmd, parseInv, svcCmd, winKillCmd } = require('./inventory');
 const docker = require('./docker');
 const screens = require('./screens');
-const { shq, buildRdp, remoteDir, AI_PROVIDERS, validModel, normModel, parseCliModels, buildAiRequest, parseAiResponse, buildModelsRequest, parseModels, hostKeyDecision, fmtSize } = require('./util');
+const { shq, buildRdp, remoteDir, AI_PROVIDERS, validModel, normModel, parseCliModels, buildAiRequest, parseAiResponse, buildModelsRequest, parseModels, hostKeyDecision, fmtSize, cleanParents, groupPath, groupsUnder } = require('./util');
 const { runDeployment, toSteps } = require('./deploy');
 const cloud = require('./cloud');
 const apps = require('./apps');
@@ -196,7 +196,7 @@ const AUDIT = {
   'servers:setAlerts': id => ({ action: 'server.alerts', target: srvName(id) }),
   'users:save': u => ({ action: `user.${verb(users(), u.id)}`, target: u.label || u.username, detail: u.clearPassword ? 'password removed' : u.password ? 'password set' : '' }),
   'users:delete': id => ({ action: 'user.delete', target: users().find(x => x.id === id)?.label || id }),
-  'groups:save': (old, name, color) => ({ action: old ? 'group.modify' : 'group.create', target: name, detail: [old && old !== name ? `renamed from ${old}` : '', color ? `color ${color}` : ''].filter(Boolean).join(' · ') }),
+  'groups:save': (old, name, color, _env, parent) => ({ action: old ? 'group.modify' : 'group.create', target: name, detail: [old && old !== name ? `renamed from ${old}` : '', color ? `color ${color}` : '', parent ? `in group ${parent}` : ''].filter(Boolean).join(' · ') }),
   'groups:delete': name => ({ action: 'group.delete', target: name }),
   'envs:save': e => ({ action: `env.${e.id ? 'modify' : 'create'}`, target: e.name || e.id, detail: `${Object.keys(e.vars || {}).length} parameters` }),
   'envs:yamlImport': p => ({ action: 'env.create', target: p?.env, detail: `from a cluster YAML · ${(p?.servers || []).length} servers` }),
@@ -218,7 +218,7 @@ const AUDIT = {
   'settings:setActions': a => ({ action: 'settings.actionLog', detail: `max age ${a.actMaxDays ? a.actMaxDays + ' days' : 'forever'} · max ${a.actMaxMB} MB` }),
   'settings:setAi': a => ({ action: 'settings.ai', detail: `${a.provider}${a.model ? ' · ' + a.model : ''}${a.key ? ' · new key' : ''}` }),
   'settings:setRdpClient': c => ({ action: 'settings.rdpClient', detail: c }),
-  'settings:setAvail': a => ({ action: 'settings.keepAlive', detail: `${onOff(a.on)} · every ${a.intervalSec}s · notify ${[a.notifyApp && 'app', a.notifyOs && 'OS'].filter(Boolean).join('+') || 'none'}` }),
+  'settings:setAvail': a => ({ action: 'settings.keepAlive', detail: `${onOff(a.on)} · every ${a.intervalSec}s · notify ${[a.notifyApp && 'app', a.notifyOs && 'OS'].filter(Boolean).join('+') || 'none'}${a.followEnv ? ' · selected environment only' : ''}` }),
   'account:signIn': () => ({ action: 'account.signIn' }),
   'account:backupNow': () => ({ action: 'account.backup' }),
   'account:restore': () => ({ action: 'account.restore' }),
@@ -606,7 +606,7 @@ ipcMain.handle('servers:save', async (_e, s) => {
     // named by IP for now: the hostname replaces it once known
   };
   if (rec.team && isTeamAdmin()) await teamPut('server', rec.id, cloud.splitServer(rec).shared);
-  if (rec.group && !rec.team) setGroupEnv(rec.group, rec.env, false); // a new group joins the server's environment
+  if (rec.group && !rec.team) setGroupEnv(rec.group, rec.env); // a new group joins the server's environment
   writeServers(prev ? list.map(x => (x.id === rec.id ? rec : x)) : [...list, rec]);
   if (!prev || prev.host !== rec.host || prev.port !== rec.port || prev.sshPort !== rec.sshPort || !!prev.noProbe !== rec.noProbe) scheduleAvail();
   return publicServer(rec);
@@ -615,8 +615,18 @@ ipcMain.handle('servers:save', async (_e, s) => {
 // Same rule as envOfServer in the renderer: a group decides for its servers; no valid environment = Local.
 function envOfServer(s) {
   if (s.team) return 'team';
-  if (!s.group) return validEnv(s.env) || 'local';
-  return servers().some(x => x.team && x.group === s.group) || teamGroups().some(g => g.name === s.group) ? 'team' : validEnv(envData().groups[s.group]) || 'local';
+  return s.group ? envsOfGroups()(s.group) : validEnv(s.env) || 'local';
+}
+// Reads the data once: returns group name -> environment id.
+function envsOfGroups() {
+  const team = new Set([...teamGroups().map(g => g.name), ...servers().filter(s => s.team).map(s => s.group)]), ed = envData(), ids = new Set(ed.envs.map(e => e.id));
+  return g => (team.has(g) ? 'team' : ids.has(ed.groups[g]) ? ed.groups[g] : 'local');
+}
+// Nested groups: { group: the group it is in }. Both must exist and be in the same environment, else the group is at the top.
+function groupParents() {
+  const names = new Set(groupNamesAll()), envOf = envsOfGroups();
+  const saved = { ...envData().parents, ...Object.fromEntries(teamGroups().map(g => [g.name, g.parent || ''])) };
+  return cleanParents(saved, (g, p) => names.has(g) && names.has(p) && envOf(g) === envOf(p));
 }
 // Export/import carry no logins (see serverexport.js); import skips name+host duplicates.
 const { exportData, exportFileName } = require('./serverexport');
@@ -627,7 +637,9 @@ ipcMain.handle('servers:export', async (_e, envId) => {
   if (!list.length) throw new Error('No servers to export.');
   const { canceled, filePath } = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('downloads'), exportFileName(env?.name || envId)) });
   if (canceled) return null;
-  fs.writeFileSync(filePath, JSON.stringify(exportData(list, env), null, 2));
+  const parents = groupParents();
+  const nested = list.map(s => (parents[s.group] ? { ...s, groupPath: groupPath(s.group, parents) } : s));
+  fs.writeFileSync(filePath, JSON.stringify(exportData(nested, env), null, 2));
   return filePath;
 });
 ipcMain.handle('servers:import', async () => {
@@ -638,7 +650,7 @@ ipcMain.handle('servers:import', async () => {
   if (!Array.isArray(arr)) throw new Error('Expected a list of servers.');
   const list = servers();
   const have = new Set(list.map(x => `${x.name}|${x.host}`));
-  const added = [];
+  const added = [], above = {}; // above: { group: the group it is in }, from the servers' groupPath
   for (const s of arr) {
     if (!s || !s.host || have.has(`${s.name || s.host}|${s.host}`)) continue;
     const type = s.type === 'rdp' ? 'rdp' : 'ssh';
@@ -651,8 +663,13 @@ ipcMain.handle('servers:import', async () => {
       userId: '', passwordEnc: '', os: type === 'rdp' ? 'windows' : '', noProbe: !!s.noProbe,
       logPaths: Array.isArray(s.logPaths) ? s.logPaths.map(String) : undefined,
     });
+    const chain = [...(Array.isArray(s.groupPath) ? s.groupPath : []), s.group].map(cleanGroup);
+    if (chain.every(g => g && g.toLowerCase() !== GROUP_RESERVED.toLowerCase())) chain.forEach((g, i) => { if (i) above[g] = chain[i - 1]; });
   }
   if (added.length) {
+    // A group that already exists here stays where it is: in its environment (its new servers with it) and its parent group.
+    const known = new Set(groupNamesAll());
+    const fresh = [...new Set([...Object.values(above), ...added.map(s => s.group)])].filter(g => g && !known.has(g));
     const name = String(data.environment?.name || '').trim().slice(0, 100);
     if (name && !['local', 'team'].includes(name.toLowerCase())) { // exported from one environment: back into the one with that name, created if missing
       const ed = envData();
@@ -662,10 +679,21 @@ ipcMain.handle('servers:import', async () => {
           color: /^#[0-9a-f]{6}$/i.test(data.environment.color || '') ? data.environment.color : '', description: '', vars: {} };
         ed.envs.push(env);
       }
-      // A group that already exists here stays in its environment, and its new servers with it.
-      const known = new Set([...groupList(), ...teamGroups().map(g => g.name), ...list.map(s => s.group)]);
-      for (const s of added) if (!s.group) s.env = env.id; else if (!known.has(s.group)) ed.groups[s.group] = env.id;
+      for (const s of added) if (!s.group) s.env = env.id;
+      for (const g of fresh) ed.groups[g] = env.id;
       writeJson('environments.json', ed);
+    }
+    const nest = Object.entries(above).filter(([g]) => fresh.includes(g));
+    if (nest.length) {
+      const ed = envData();
+      Object.assign(ed.parents, Object.fromEntries(nest));
+      const clean = cleanParents(above), envOf = envsOfGroups();
+      for (const g of fresh) { // a new group inside one you already have: in that one's environment
+        const mine = groupPath(g, clean).findLast(x => known.has(x));
+        if (mine) { if (validEnv(envOf(mine))) ed.groups[g] = envOf(mine); else delete ed.groups[g]; }
+      }
+      writeJson('environments.json', ed);
+      writeJson('groups.json', [...new Set([...groupList(), ...fresh])]); // the groups above may hold no server
     }
     writeServers([...list, ...added]);
     scheduleAvail();
@@ -692,67 +720,85 @@ ipcMain.handle('servers:delete', async (_e, id) => {
 const GROUP_RESERVED = 'Ungrouped';
 const groupList = () => readJson('groups.json', []);
 const cleanGroup = n => String(n || '').trim().slice(0, 100);
-// Team groups (team items of kind 'group': { name, color }) are listed with yours; only admins change them.
+// Team groups (team items of kind 'group': { name, color, parent }) are listed with yours; only admins change them.
 const teamGroups = () => teamItems('group').map(t => t.data);
 ipcMain.handle('groups:list', () => [...new Set([...groupList(), ...teamGroups().map(g => g.name)])]);
+const groupNamesAll = () => [...new Set([...groupList(), ...teamGroups().map(g => g.name), ...servers().map(s => s.group).filter(Boolean)])]; // also the ones only servers name
 // Optional color per group (gentle palette picked in the renderer): group_colors.json { name: '#rrggbb' }.
 const groupColors = () => readJson('group_colors.json', {});
 ipcMain.handle('groups:colors', () => ({ ...Object.fromEntries(teamGroups().filter(g => g.color).map(g => [g.name, g.color])), ...groupColors() }));
 // Renaming/recoloring a team group, or one with team servers, changes it for the whole team (admins only).
-async function saveTeamGroup(old, next, color) {
+async function saveTeamGroup(old, next, color, parent) {
+  const subs = teamGroups().filter(g => g.parent === old);
   if (old && old !== next) await teamDel('group', old);
-  await teamPut('group', next, { name: next, color: /^#[0-9a-f]{6}$/i.test(color || '') ? color : '' });
+  await teamPut('group', next, { name: next, color: /^#[0-9a-f]{6}$/i.test(color || '') ? color : '', parent });
+  if (old && old !== next) for (const g of subs) await teamPut('group', g.name, { ...g, parent: next });
   if (old && old !== next) for (const s of servers().filter(x => x.team && x.group === old)) await teamPut('server', s.id, cloud.splitServer({ ...s, group: next }).shared);
 }
-// save(old, name, color): old empty = create; otherwise rename (members follow). Returns the saved name.
-ipcMain.handle('groups:save', async (_e, oldName, name, color, env) => {
+// save(old, name, color, env, parent): old empty = create; otherwise rename (members follow). Returns the saved name.
+// parent: the group it is in ('' = top). A subgroup is always in its parent's environment, so moving a group moves its subgroups.
+ipcMain.handle('groups:save', async (_e, oldName, name, color, env, parentName) => {
   const old = cleanGroup(oldName), next = cleanGroup(name);
   if (!next) throw new Error('Group name is required');
   if (next.toLowerCase() === GROUP_RESERVED.toLowerCase()) throw new Error(`"${GROUP_RESERVED}" is reserved`);
-  const taken = new Set([...groupList(), ...teamGroups().map(g => g.name), ...servers().map(s => s.group).filter(Boolean)]);
+  const taken = new Set(groupNamesAll());
   if (next !== old && taken.has(next)) throw new Error(`A group named "${next}" already exists`);
-  if (old && (teamGroups().some(g => g.name === old) || servers().some(s => s.team && s.group === old))) await saveTeamGroup(old, next, color);
+  const parents = groupParents(), envOf = envsOfGroups(), team = !!old && envOf(old) === 'team';
+  const parent = cleanGroup(parentName ?? parents[old]), under = old ? groupsUnder(old, parents) : [];
+  if (parent) {
+    if (!taken.has(parent)) throw new Error(`Group "${parent}" does not exist`);
+    if (under.includes(parent)) throw new Error('A group cannot be inside itself or one of its subgroups');
+    if ((envOf(parent) === 'team') !== team) throw new Error('A team group and one of your own cannot be nested in each other');
+  }
+  const envTo = parent ? envOf(parent) : env ?? envOf(old);
+  if (team) await saveTeamGroup(old, next, color, parent);
   writeJson('groups.json', [...new Set([...groupList().filter(g => g !== old), next])]);
   if (old) writeServers(servers().map(s => (s.group === old && !s.team ? { ...s, group: next } : s)));
   const colors = groupColors();
   delete colors[old];
   if (/^#[0-9a-f]{6}$/i.test(color || '')) colors[next] = color; else delete colors[next];
   writeJson('group_colors.json', colors);
-  const ed = envData(), was = ed.groups[old];
-  delete ed.groups[old];
+  const ed = envData();
+  for (const g of Object.keys(ed.parents)) if (old && ed.parents[g] === old) ed.parents[g] = next;
+  for (const g of [old, next]) { delete ed.groups[g]; delete ed.parents[g]; }
+  if (!team) {
+    if (parent) ed.parents[next] = parent;
+    for (const g of [next, ...under.slice(1)]) if (validEnv(envTo)) ed.groups[g] = envTo; else delete ed.groups[g];
+  }
   writeJson('environments.json', ed);
-  if (!teamGroups().some(g => g.name === next)) setGroupEnv(next, env ?? was, true);
   return next;
 });
-// Deleting a group keeps its servers: they move to Ungrouped.
+// Deleting a group keeps its servers and subgroups: they move to the group it was in, or to Ungrouped / the top.
 ipcMain.handle('groups:delete', async (_e, name) => {
-  const n = cleanGroup(name);
+  const n = cleanGroup(name), up = groupParents()[n] || '';
   if (teamGroups().some(g => g.name === n) || servers().some(s => s.team && s.group === n)) {
     requireTeamAdmin();
-    for (const s of servers().filter(x => x.team && x.group === n)) await teamPut('server', s.id, cloud.splitServer({ ...s, group: '' }).shared);
+    for (const s of servers().filter(x => x.team && x.group === n)) await teamPut('server', s.id, cloud.splitServer({ ...s, group: up }).shared);
+    for (const g of teamGroups().filter(x => x.parent === n)) await teamPut('group', g.name, { ...g, parent: up });
     if (teamGroups().some(g => g.name === n)) await teamDel('group', n);
   }
   writeJson('groups.json', groupList().filter(g => g !== n));
-  writeServers(servers().map(s => (s.group === n && !s.team ? { ...s, group: '' } : s)));
+  writeServers(servers().map(s => (s.group === n && !s.team ? { ...s, group: up } : s)));
   const colors = groupColors();
   if (delete colors[n]) writeJson('group_colors.json', colors);
   const ed = envData();
-  if (delete ed.groups[n]) writeJson('environments.json', ed);
+  delete ed.groups[n]; delete ed.parents[n];
+  for (const g of Object.keys(ed.parents)) if (ed.parents[g] === n) { if (up) ed.parents[g] = up; else delete ed.parents[g]; }
+  writeJson('environments.json', ed);
 });
 
 // ---------- environments ----------
 // An environment = parameters ({{name}} in scripts) + the groups and servers in it.
-// environments.json { local: { name, color }, envs: [{ id, key, name, color, vars }], groups: { groupName: envId } }
+// environments.json { local: { name, color }, envs: [{ id, key, name, color, vars }], groups: { groupName: envId }, parents: { groupName: parent group } }
 // 'local' (always there: your own servers, and global variables as its parameters) and 'team' (the team's
 // servers/groups/variables, when you are in a team) are built in. A group without an entry, or a server without
 // env, is Local. ponytail: group names stay unique across environments (they key colors and filters everywhere).
-const envData = () => ({ local: {}, envs: [], groups: {}, ...readJson('environments.json', {}) });
+const envData = () => ({ local: {}, envs: [], groups: {}, parents: {}, ...readJson('environments.json', {}) });
 const validEnv = id => (id && envData().envs.some(e => e.id === id) ? id : '');
-function setGroupEnv(group, env, force) {
+function setGroupEnv(group, env) {
   const ed = envData();
-  if (!force && group in ed.groups) return;
-  const v = validEnv(env);
-  if (v) ed.groups[group] = v; else if (group in ed.groups) delete ed.groups[group]; else if (!force) return;
+  if (group in ed.groups || !validEnv(env)) return;
+  ed.groups[group] = env;
   writeJson('environments.json', ed);
 }
 const envKey = (name, taken) => {
@@ -772,7 +818,7 @@ ipcMain.handle('envs:list', () => {
     ...ed.envs.map(e => ({ ...e, shared: false })),
   ];
   if (teamCache().team) list.push({ id: 'team', key: 'team', name: 'Team', color: '', shared: true, builtin: true, readOnly: !isTeamAdmin(), vars: teamVars() });
-  return { list, groups };
+  return { list, groups, parents: groupParents() };
 });
 ipcMain.handle('envs:save', async (_e, env) => {
   const name = String(env.name || '').trim().slice(0, 100), color = /^#[0-9a-f]{6}$/i.test(env.color || '') ? env.color : '';
@@ -1025,6 +1071,7 @@ const openConn = serverId => new Promise((resolve, reject) => {
     const c = { conn, serverId, uname: '', sftp: null, err: null };
     conns.set(connId, c);
     patchServer(serverId, { lastSeen: Date.now() });
+    loginState(serverId);
     if (keyReplaced) {
       console.warn(`Host key for ${s.name} (${keyReplaced.store.addr}) replaced: ${keyReplaced.oldFp} -> ${keyReplaced.store.fp}`);
       send('ssh:hostKeyReplaced', serverId, { name: s.name, ...keyReplaced });
@@ -1050,7 +1097,7 @@ const openConn = serverId => new Promise((resolve, reject) => {
   conn.on('error', err => {
     console.error(`SSH error for ${who}: ${err.message}`);
     if (conns.has(connId)) conns.get(connId).err = err.message;
-    else reject(err);
+    else { loginState(serverId, err); reject(err); }
   });
   conn.on('close', () => {
     const c = conns.get(connId);
@@ -1424,7 +1471,7 @@ const probePort = (host, port, ms = 2000) => new Promise(resolve => {
 });
 const availSettings = () => {
   const a = readJson('settings.json', {}).avail || {};
-  return { on: a.on !== false, intervalSec: Math.max(10, Number(a.intervalSec) || 60), notifyApp: !!a.notifyApp, notifyOs: a.notifyOs !== false };
+  return { on: a.on !== false, intervalSec: Math.max(10, Number(a.intervalSec) || 60), notifyApp: !!a.notifyApp, notifyOs: a.notifyOs !== false, followEnv: !!a.followEnv };
 };
 // Ports behind each Home button. Desktop of an SSH server with unknown OS: RDP or VNC, whichever answers.
 const DESK_PORTS = { windows: [3389], macos: [5900], linux: [5900], unix: [5900] };
@@ -1437,12 +1484,23 @@ async function probeServer(s) {
   const [ssh, desk] = await Promise.all([ports.ssh, ports.desk].map(ps => Promise.all(ps.map(pt => probePort(s.host, pt))).then(best)));
   return { server: ssh !== 'unknown' || desk !== 'unknown' ? 'up' : 'down', ssh, desk, at: Date.now() };
 }
-const avail = {}; // serverId -> { server, ssh, desk, at }
+const avail = {}; // serverId -> { server, ssh, desk, at, byLogin }
+// A connect tells the state too (the only source while Keep alive is off). Wrong password = the server answered: up.
+function loginState(serverId, err) {
+  const up = !err || err.level === 'client-authentication';
+  avail[serverId] = { server: up ? 'up' : 'down', ssh: up ? 'up' : err.code === 'ECONNREFUSED' ? 'down' : 'unknown', desk: avail[serverId]?.desk || 'unknown', at: Date.now(), byLogin: true };
+  send('avail:update', avail);
+}
 let availTimer, availRun = 0;
+let availScope = new Set(); // server ids of the environment picked in the switcher; null = All environments. Empty until the window reports it, so startup probes nothing outside it
 async function probeAll() {
   const run = ++availRun; // a newer run (settings / server change) wins
   const st = availSettings();
-  const list = st.on ? servers().filter(s => !s.noProbe) : [];
+  if (!st.on) { // Keep alive off: nothing is probed; a state comes only from a connect (loginState) and stays until the app closes
+    for (const [k, v] of Object.entries(avail)) if (!v.byLogin) delete avail[k];
+    return send('avail:update', avail);
+  }
+  const list = servers().filter(s => !s.noProbe && (!st.followEnv || !availScope || availScope.has(s.id)));
   const res = await Promise.all(list.map(async s => [s.id, await probeServer(s)]));
   if (run !== availRun) return;
   for (const k of Object.keys(avail)) delete avail[k];
@@ -1458,6 +1516,12 @@ function scheduleAvail() {
     .finally(() => { availTimer = setTimeout(scheduleAvail, availSettings().intervalSec * 1000); });
 }
 ipcMain.handle('avail:get', () => avail);
+ipcMain.handle('avail:scope', (_e, ids) => { // switcher changed: probe only that environment's servers, now
+  const next = ids ? new Set(ids) : null;
+  if (JSON.stringify(next && [...next].sort()) === JSON.stringify(availScope && [...availScope].sort())) return;
+  availScope = next;
+  scheduleAvail();
+});
 ipcMain.handle('settings:setRdpClient', (_e, c) => {
   if (c !== 'freerdp' && c !== 'windowsapp') throw new Error('Unknown RDP client');
   setRdpClient(c);
@@ -1465,8 +1529,8 @@ ipcMain.handle('settings:setRdpClient', (_e, c) => {
   if (!BREW) throw new Error('FreeRDP needs Homebrew. Install it from brew.sh, or run: brew install freerdp');
   return startFreerdpInstall();
 });
-ipcMain.handle('settings:setAvail', (_e, { on, intervalSec, notifyApp, notifyOs }) => {
-  writeJson('settings.json', { ...readJson('settings.json', {}), avail: { on: !!on, intervalSec: Math.max(10, Number(intervalSec) || 60), notifyApp: !!notifyApp, notifyOs: !!notifyOs } });
+ipcMain.handle('settings:setAvail', (_e, { on, intervalSec, notifyApp, notifyOs, followEnv }) => {
+  writeJson('settings.json', { ...readJson('settings.json', {}), avail: { on: !!on, intervalSec: Math.max(10, Number(intervalSec) || 60), notifyApp: !!notifyApp, notifyOs: !!notifyOs, followEnv: !!followEnv } });
   scheduleAvail();
 });
 
@@ -1501,6 +1565,7 @@ const cleanScript = sc => ({
   tags: cleanTags(sc.tags),
   root: !!sc.root,
   confirm: !!sc.confirm,
+  powershell: !!sc.powershell,
   vars: cleanVars(sc.vars),
 });
 const userScripts = () => {
@@ -2002,7 +2067,8 @@ function appsData() {
   return { ...raw, apps: raw.types.map(t => ({ id: t.id, name: t.name, typeId: t.id, familyId: t.familyId || '', serverIds: t.serverIds || [], listId: t.listId || '', rules: t.rules, overrides: {} })) };
 }
 // An app's servers: its own (direct) or those of the Servers List it uses.
-const appServerIds = (doc, a) => apps.assignedIds(doc, a, servers()); // own / list servers + the ones its rules match
+// list: a servers() snapshot when calling it in a loop (servers() reads and merges files on every call).
+const appServerIds = (doc, a, list = servers()) => apps.assignedIds(doc, a, list); // own / list servers + the ones its rules match
 const writeApps = doc => writeJson('applications.json', doc);
 const sysOfServer = (s, os) => ({ os: os || s?.os || '', osFlavor: s?.osFlavor || '', osLike: s?.osLike || '', osVersion: s?.osVersion || '' });
 // OS facts of an open connection: stored on the server, fetched (and stored) when missing.
@@ -2028,6 +2094,7 @@ async function checkApp(app, server) {
   if (server.type === 'rdp') return null; // ssh servers only
   const type = appsData().types.find(t => t.id === app.typeId) || {};
   const connId = await openConn(server.id);
+  conns.get(connId).bg = true; // an application check, not your connection (see connectedByYou)
   try {
     const sys = await connSys(connId);
     const cfg = apps.resolve(app, type, sys);
@@ -2055,26 +2122,39 @@ async function checkApp(app, server) {
 }
 let appsEnabled = false;
 const appsRunning = new Set(), appsTried = new Map(); // serverId running; `${serverId}/${appId}` -> last attempt
-const appsDue = new Set(); // app ids whose configuration changed: checked at the next tick, whatever the interval
+const appsDue = new Set(); // `${serverId}/${appId}` whose configuration or binding changed: checked at the next tick, whatever the interval
+// Down by keep alive and no open connection: skip (no data = try; keep alive may be off or limited to another environment).
+// Keep alive off: only servers you are connected to (an open tab), not the check's own short connections.
+const connectedByYou = sid => [...conns.values()].some(c => c.serverId === sid && !c.err && !c.bg);
+const appsOffline = sid => (availSettings().on ? avail[sid]?.server === 'down' && !connectedByYou(sid) : !connectedByYou(sid));
+const APPS_BATCH = 20, APPS_BATCH_MS = 20000;
 async function appsTick() {
   if (!appsEnabled) return;
-  const doc = appsData(), now = Date.now();
+  const doc = appsData(), now = Date.now(), all = servers();
   const byServer = new Map();
-  for (const a of doc.apps) for (const sid of appServerIds(doc, a)) {
-    const sv = servers().find(x => x.id === sid);
+  for (const a of doc.apps) for (const sid of appServerIds(doc, a, all)) {
+    const sv = all.find(x => x.id === sid);
     const every = (doc.types.find(t => t.id === a.typeId)?.intervalSec || 300) * 1000;
-    if (!sv || sv.type === 'rdp' || appsRunning.has(sid) || !appsDue.has(a.id) && now - Math.max(sv.appInfo?.[a.id]?.at || 0, appsTried.get(`${sid}/${a.id}`) || 0) < every) continue;
+    if (!sv || sv.type === 'rdp' || appsRunning.has(sid) || appsOffline(sid) || !appsDue.has(`${sid}/${a.id}`) && now - Math.max(sv.appInfo?.[a.id]?.at || 0, appsTried.get(`${sid}/${a.id}`) || 0) < every) continue;
     byServer.set(sid, [...(byServer.get(sid) || []), a]);
   }
-  for (const list of byServer.values()) for (const a of list) appsDue.delete(a.id);
-  for (const [sid, list] of byServer) { // servers in parallel, the checks of one server one after another
-    appsRunning.add(sid);
-    (async () => {
+  for (const [sid, list] of byServer) { for (const a of list) appsDue.delete(`${sid}/${a.id}`); appsRunning.add(sid); } // queued = running: the next tick skips them
+  const runServer = async (sid, list) => { // the checks of one server one after another
+    try {
       for (const a of list) {
+        if (appsOffline(sid)) break; // went down while queued
         appsTried.set(`${sid}/${a.id}`, Date.now());
         try { await checkApp(a, servers().find(x => x.id === sid)); } catch (e) { console.warn(`Application check ${a.name} on ${srvName(sid)}: ${e.message}`); }
       }
-    })().finally(() => appsRunning.delete(sid));
+    } finally { appsRunning.delete(sid); }
+  };
+  // 20 servers at a time; the next 20 start when these answered, or after 20 s (slow ones finish in the background).
+  const queue = [...byServer];
+  for (let i = 0; i < queue.length; i += APPS_BATCH) {
+    let timer;
+    await Promise.race([Promise.allSettled(queue.slice(i, i + APPS_BATCH).map(([sid, list]) => runServer(sid, list))),
+      new Promise(r => { timer = setTimeout(r, APPS_BATCH_MS); })]);
+    clearTimeout(timer);
   }
 }
 setInterval(() => appsTick().catch(e => console.warn('applications:', e.message)), 30000);
@@ -2116,26 +2196,35 @@ async function startBg(connId, serverId, app, log) {
   return id;
 }
 // matched: servers each set's rules pick right now (shown in the UI, never saved).
-const withMatched = doc => ({ ...doc, apps: doc.apps.map(a => ({ ...a, matched: servers().filter(s => s.type !== 'rdp' && apps.ruleMatch(a.rules, s)).map(s => s.id) })) });
+const withMatched = (doc, all = servers()) => ({ ...doc, apps: doc.apps.map(a => ({ ...a, matched: all.filter(s => s.type !== 'rdp' && apps.ruleMatch(a.rules, s)).map(s => s.id) })) });
 ipcMain.handle('apps:list', () => withMatched(appsData()));
 ipcMain.handle('apps:matchRules', (_e, rules) => servers().filter(s => s.type !== 'rdp' && apps.ruleMatch(rules, s)).map(s => s.id));
 // Saving pushes the change to every server it touches: changed apps are re-checked now, status of apps no longer
 // bound is dropped, and open server pages re-read their app logs (apps:changed -> connectLogs resyncs the tails).
-const appSig = (doc, a) => JSON.stringify([doc.types.find(t => t.id === a.typeId) || null, a, appServerIds(doc, a)]);
+const noIds = ({ serverIds, listId, rules, matched, ...rest } = {}) => rest; // what a check runs, without who it runs on
+const cfgSig = (doc, a) => JSON.stringify([noIds(doc.types.find(t => t.id === a.typeId)), noIds(a)]);
 ipcMain.handle('apps:save', (_e, next) => {
   const prev = appsData();
   const { apps: _derived, ...store } = next; // apps (and their matched) are derived, never stored
   writeApps(store);
-  const doc = appsData();
-  for (const a of doc.apps) { const was = prev.apps.find(x => x.id === a.id); if (!was || appSig(prev, was) !== appSig(doc, a)) appsDue.add(a.id); }
-  for (const sv of servers()) {
-    const bound = new Set(doc.apps.filter(a => appServerIds(doc, a).includes(sv.id)).map(a => a.id));
-    const info = sv.appInfo || {}, keep = Object.fromEntries(Object.entries(info).filter(([id]) => bound.has(id)));
-    if (Object.keys(keep).length !== Object.keys(info).length) patchServer(sv.id, { appInfo: keep });
+  const doc = appsData(), all = servers();
+  // Configuration changed: re-check every server of the app. Only its servers changed: just the newly bound ones.
+  for (const a of doc.apps) {
+    const was = prev.apps.find(x => x.id === a.id), ids = appServerIds(doc, a, all);
+    const before = was && cfgSig(prev, was) === cfgSig(doc, a) ? new Set(appServerIds(prev, was, all)) : new Set();
+    for (const sid of ids) if (!before.has(sid)) appsDue.add(`${sid}/${a.id}`);
   }
-  appsTick().catch(() => {});
-  send('apps:changed');
-  return withMatched(doc);
+  const boundIds = new Map(doc.apps.map(a => [a.id, new Set(appServerIds(doc, a, all))]));
+  let pruned = false;
+  const kept = all.map(sv => {
+    const info = sv.appInfo || {}, keep = Object.fromEntries(Object.entries(info).filter(([id]) => boundIds.get(id)?.has(sv.id)));
+    if (Object.keys(keep).length === Object.keys(info).length) return sv;
+    pruned = true;
+    return { ...sv, appInfo: keep };
+  });
+  if (pruned) writeServers(kept); // one write, not one per server
+  setImmediate(() => { appsTick().catch(() => {}); send('apps:changed'); }); // answer the save first
+  return withMatched(doc, all);
 });
 ipcMain.handle('apps:known', () => apps.KNOWN_OS);
 ipcMain.handle('apps:matching', (_e, when, ids) => (ids || []).filter(id => { const s = servers().find(x => x.id === id); return s && apps.appliesTo(when, sysOfServer(s)); }));
@@ -2157,6 +2246,7 @@ ipcMain.handle('apps:setEnabled', (_e, on) => {
 });
 ipcMain.handle('apps:connectLogs', async (_e, connId, serverId) => {
   if (!appsEnabled || !conns.has(connId)) return [];
+  const first = !bgByConn.has(connId); // first call = the tab just connected; later calls resync after an Applications save
   const doc = appsData(), sys = await connSys(connId), res = [];
   const mine = bgByConn.get(connId) || bgByConn.set(connId, new Map()).get(connId);
   const want = new Set(); // tails still wanted; the rest (log removed, mode now load/none, app unbound) stop below
@@ -2178,6 +2268,11 @@ ipcMain.handle('apps:connectLogs', async (_e, connId, serverId) => {
     }
   }
   for (const [key, id] of mine) if (!want.has(key)) { tails.get(id)?.close(); mine.delete(key); }
+  // Tab connected: check its applications now (not before: a server still connecting may be down).
+  if (first) {
+    for (const a of doc.apps.filter(x => appServerIds(doc, x).includes(serverId))) appsDue.add(`${serverId}/${a.id}`);
+    setImmediate(() => appsTick().catch(() => {}));
+  }
   return res;
 });
 ipcMain.handle('servers:notifications', (_e, id) => servers().find(x => x.id === id)?.notifications || []);
@@ -2378,10 +2473,22 @@ async function pushNow() {
   try { fileId = await cloud.writeBackup(a.fileId, data, updatedAt); }
   catch (e) { if (e.status !== 404 || !a.fileId) throw e; fileId = await cloud.writeBackup('', data, updatedAt); } // file was removed in Drive
   saveAcct({ fileId, lastSyncAt: updatedAt, dirty: false });
+  writeJson('last-backup.json', data); // local copy of what is in Drive: a second backup, and "See current backup" opens without a download
   console.info(`Settings backed up to the Google Drive of ${a.email}`);
 }
 const hasLocalData = () => personalServers().length > 0 || deployments().length > 0 || users().length > 0;
 // Returns true when the cloud copy was applied (the window then reloads its lists).
+// A restore replaces local files with the Drive copy: keep the local ones first in userData/pre-restore/<time>/.
+// ponytail: keeps the last 5 copies; never cleaned otherwise.
+function snapshotBeforeRestore(names) {
+  try {
+    const root = dataFile('pre-restore'), dir = path.join(root, new Date().toISOString().replace(/[:.]/g, '-'));
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    for (const n of names) if (fs.existsSync(dataFile(n))) fs.copyFileSync(dataFile(n), path.join(dir, n));
+    for (const old of fs.readdirSync(root).sort().slice(0, -5)) fs.rmSync(path.join(root, old), { recursive: true, force: true });
+    console.info(`Local configuration saved to ${dir} before loading the Google backup`);
+  } catch (e) { throw new Error(`Could not save a copy of this computer's configuration, nothing was restored: ${e.message}`); }
+}
 async function pullNow(force = false) {
   const a = acct();
   if (!a?.uid) return false;
@@ -2399,7 +2506,9 @@ async function pullNow(force = false) {
     if (r.response === 1) { await pushNow(); return false; }
   }
   const remote = await cloud.readBackup(found.id);
+  writeJson('last-backup.json', remote); // another computer may have backed up since: keep the local copy = what is in Drive
   const out = cloud.fromCloud(remote.files || {}, localFiles());
+  snapshotBeforeRestore(Object.keys(out));
   applying = true;
   try { for (const [n, v] of Object.entries(out)) writeJson(n, v); } finally { applying = false; }
   saveAcct({ lastSyncAt: doc.updatedAt, dirty: false });
@@ -2458,6 +2567,17 @@ ipcMain.handle('account:restore', async () => {
   await pullNow(true);
   send('cloud:changed');
   return accountInfo();
+});
+// See current backup: the local copy of the last upload; none yet (backed up by an older version) → download it once and keep it.
+ipcMain.handle('account:lastBackup', async () => {
+  const local = readJson('last-backup.json', null);
+  if (local) return { ...local, source: 'local' };
+  if (!acct()?.uid) throw new Error('Sign in first.');
+  const found = await cloud.findBackup();
+  if (!found) throw new Error('There is no backup in your Google Drive yet. Use Backup now first.');
+  const remote = await cloud.readBackup(found.id);
+  writeJson('last-backup.json', remote);
+  return { ...remote, source: 'drive' };
 });
 // Automatic backup: { onChange, periodic, every: 'day' | 'week' }
 ipcMain.handle('account:setBackup', (_e, b) => {

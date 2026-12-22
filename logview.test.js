@@ -154,3 +154,11 @@ test('LogView draws only the visible rows, follows the end, scrolls and jumps be
   assert.strictEqual(view.rows.length, 0);
   assert.strictEqual(store.base, 100001); // numbering goes on after Clear
 });
+
+test('lineCols: tabs, wide characters and cut lines have a known width when wrapped', () => {
+  const { lineCols } = require('./logview');
+  assert.strictEqual(lineCols('abc'), 3);
+  assert.strictEqual(lineCols('a\tb'), 6);
+  assert.strictEqual(lineCols('日本'), 4);
+  assert.ok(lineCols('x'.repeat(50000)) < 10100);
+});

@@ -176,7 +176,12 @@ dialog#scriptDlg { width: 560px; }
 
 /* logs */
 .logsrc { width: 270px; flex: none; display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); padding: 0 10px 10px; }
-.logsrc h6 { margin: 12px 2px 0; }
+.logsrc h6 { margin: 0 2px; }
+.lsrchead { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; }
+.lsrchead button, .lsrcShow { font-size: 17px; line-height: 1; }
+body.noLogSrc .logsrc, body:not(.noLogSrc) .lsrcShow { display: none; }
+.llivetag { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 10px; font-size: 11px; font-weight: 600; color: var(--accent); background: var(--accent-dim); white-space: nowrap; }
+.llivetag .ti { width: 14px; height: 14px; }
 .llist { list-style: none; margin: 0; padding: 0; flex: 1; overflow: auto; }
 .llist li { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px; border-radius: 6px; cursor: pointer; color: var(--muted); }
 .llist li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -190,12 +195,15 @@ dialog#scriptDlg { width: 560px; }
 .lname { font-size: 13px; }
 /* two-line log header: title + path, then compact filters/actions */
 .lhead { display: flex; flex-direction: column; gap: 6px; padding-bottom: 8px; }
-.lline1 { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.lline1 { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .lline1 .lpath { color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lline1 .lcopy { padding: 0 4px; font-size: 12px; }
 .lline2 { display: flex; align-items: center; gap: 6px; row-gap: 5px; flex-wrap: wrap; font-size: 11px; min-width: 0; }
 .lline2 select, .lline2 input, .lline2 button { font-size: 11px; padding: 3px 7px; }
 .lline2 button.icon { padding: 3px 6px; font-size: 13px; }
+.lacts button.icon { width: 32px; height: 30px; padding: 0; font-size: 19px; line-height: 1; display: inline-flex; align-items: center; justify-content: center; }
+.lacts button.icon .ti { width: 20px; height: 20px; }
+.lwrap.on { color: var(--accent); border-color: var(--accent); }
 .lline2 .lsearch { width: 150px; min-width: 0; }
 .lacts { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; } /* stays right-aligned, wraps as a unit */
 .lline1 .lstat { margin-left: auto; font-family: Menlo, monospace; font-size: 11px; white-space: nowrap; }
@@ -239,12 +247,17 @@ body.resizing .side { transition: none; }
 body.folded .side::after { display: none; }
 .brand .g { color: var(--accent); }
 .navitem i { font-style: normal; width: 20px; text-align: center; flex: none; }
+.side .navitem:not(.tgrp, .tsrv) > i { width: 28px; font-size: 20px; line-height: 22px; white-space: nowrap; }
 .navitem .lbl { white-space: nowrap; overflow: hidden; }
 .fold { position: absolute; top: 50%; right: -12px; transform: translateY(-50%); width: 24px; height: 24px; padding: 0; border-radius: 50%; font-size: 14px; line-height: 1; color: var(--muted); background: var(--panel2); }
 .fold:hover { color: var(--accent); border-color: var(--accent); }
 body.folded .side { width: 58px; padding-left: 6px; padding-right: 6px; }
 body.folded .side .lbl { display: none; }
 body.folded .navitem { justify-content: center; padding-left: 0; padding-right: 0; }
+body.folded .side .navitem > i { width: auto; font-size: 23px; line-height: 26px; }
+/* ≡ and ◔ are drawn small in the font */
+.side .navitem:is([data-panel="logs"], [data-panel="stats"]) > i { font-size: 27px; }
+body.folded .side .navitem:is([data-panel="logs"], [data-panel="stats"]) > i { font-size: 31px; }
 body.folded .fold { transform: translateY(-50%) rotate(180deg); }
 
 /* ---------- server types ---------- */
@@ -883,7 +896,7 @@ body.dhist-open .dhist { display: flex; }
 /* environments: switcher, dialog */
 .envbar { display: flex; gap: 4px; margin: 10px 0 2px; }
 .envbar select { flex: 1; min-width: 0; background: var(--panel2); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 6px; }
-.envbar button { padding: 0 8px; }
+.envbar button { padding: 0 5px; display: inline-flex; align-items: center; }
 dialog#envDlg { width: 480px; }
 .envgroups { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
 .envgrp { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
@@ -1032,8 +1045,9 @@ kbd { font: 12px/1 ui-monospace, Menlo, monospace; padding: 3px 7px; border: 1px
 /* side menu: All Servers tree */
 .navtree { display: flex; flex-direction: column; gap: 1px; margin: 2px 0 4px; }
 .navtree .navitem { height: 28px; font-size: 12.5px; }
-.navtree .tgrp { padding-left: 22px; }
-.navtree .tsrv { padding-left: 44px; gap: 8px; }
+/* --d: how deep the group is nested (0 = top) */
+.navtree .tgrp { padding-left: calc(22px + var(--d, 0) * 14px); }
+.navtree .tsrv { padding-left: calc(44px + var(--d, 0) * 14px); gap: 8px; }
 .tcaret { display: inline-block; width: 14px; text-align: center; font-size: 10px; opacity: .7; cursor: pointer; flex: none; }
 .tcaret:hover { opacity: 1; }
 #navCaret { margin-left: 4px; }
@@ -1189,7 +1203,7 @@ body.vresizing { cursor: row-resize; user-select: none; }
 .mutebtn.sm svg { width: 15px; height: 15px; }
 .mutebtn { cursor: pointer; }
 .mutebtn.muted { color: var(--error); }
-.grprow .grpmute { margin-left: 8px; margin-right: 76px; flex: none; }
+.grprow .grpmute { margin-left: 8px; margin-right: 106px; flex: none; }
 .navtree .navitem .mutebtn { margin-left: auto; }
 .navtree .navitem .mutebtn.sm { margin-left: 4px; }
 .dchip .mutebtn { margin-left: 2px; }
@@ -1244,10 +1258,26 @@ body.vresizing { cursor: row-resize; user-select: none; }
 .vspacer { position: relative; min-width: 100%; }
 .vwin { position: absolute; top: 0; left: 0; min-width: 100%; }
 .vrow { display: flex; height: var(--rh, 19px); white-space: pre; padding: 0 10px; border-left: 2px solid transparent; }
+/* wrapped: rows get their computed height, so text must break exactly at the last column */
+.vlog.wrap { overflow-x: hidden; }
+.vlog.wrap .vwin { width: 100%; }
+.vlog.wrap .vrow { white-space: break-spaces; line-break: anywhere; overflow: hidden; }
+.vlog.wrap .vrow > :last-child { flex: 1; min-width: 0; }
+.vlog.wrap .vrow .ln { width: var(--lnw); }
+/* always-visible scrollbars: macOS hides them until you scroll */
+.vlog::-webkit-scrollbar { width: 11px; height: 11px; }
+.vlog::-webkit-scrollbar-thumb { background: var(--line2); border-radius: 6px; border: 2px solid transparent; background-clip: padding-box; }
+.vlog::-webkit-scrollbar-corner { background: transparent; }
+#actDlg:has(.lhlist) menu [value="cancel"] { display: none; } /* a list to pick from: Close is enough */
+.lhlist { max-height: 340px; overflow: auto; margin: 8px 0; }
+.lhlist button { display: flex; width: 100%; gap: 12px; align-items: baseline; justify-content: space-between; background: none; border-color: transparent; text-align: left; }
+.lhlist button:hover, .lhlist button:focus-visible { background: var(--panel2); }
+.lhlist code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lhlist small { flex: none; }
 .vrow .ln { color: var(--dimmer); min-width: 52px; flex: none; user-select: none; }
 .vrow.info { color: var(--info); border-left-color: #3ddc5f66; }
 .vrow.warn { color: var(--warn); border-left-color: var(--warn); background: #f0a33a0d; }
-.vrow.error { color: var(--error); border-left-color: var(--error); background: #f052520f; }
+.vrow.error { margin: 0; /* not the global .error margin: every row must be exactly --rh tall */ color: var(--error); border-left-color: var(--error); background: #f052520f; }
 .vrow.debug { color: var(--muted); }
 .vrow mark { background: #ffd33d; color: #000; border-radius: 2px; }
 .vrow.cur { background: #4fb3ff33; outline: 1px solid #4fb3ff88; outline-offset: -1px; }
@@ -1368,6 +1398,20 @@ button.icon:has(.tbi):hover { color: var(--accent); }
 .grid.tree.nested .srow td:first-child::before, .grid.tree.nested .srow td:first-child::after { left: 44px; }
 .grid.tree.nested .grprow td { padding-left: 30px; background-image: linear-gradient(var(--line2), var(--line2)); background-size: 1.5px 100%; background-position: 14px 0; background-repeat: no-repeat; }
 .grid.tree.nested .grprow td::before { content: ''; position: absolute; left: 14px; top: 50%; width: 14px; border-top: 1.5px solid var(--line2); }
+/* nested groups: each level (--d) is 24px to the right, with a guide line for every group above */
+.grid:not(.tree) .grprow.sub td { padding-left: calc(12px + var(--d) * 20px); }
+.grid.tree { --g0: 20px; } .grid.tree.nested { --g0: 44px; }
+.grid.tree .srow td:first-child, .grid.tree.nested .srow td:first-child { text-align: left; padding-left: calc(var(--g0) + 20px + var(--d, 0) * 24px); }
+.grid.tree .srow td:nth-child(2) > :first-child { margin-left: calc((var(--d, 0) - var(--dmax, 0)) * 24px); } /* the state column is as wide as the deepest row: bring the name back next to its dot */
+.grid.tree .srow td:first-child::before, .grid.tree .srow td:first-child::after,
+.grid.tree.nested .srow td:first-child::before, .grid.tree.nested .srow td:first-child::after { left: calc(var(--g0) + var(--d, 0) * 24px); }
+.grid.tree .grprow.sub td { padding-left: calc(var(--g0) + 10px + (var(--d) - 1) * 24px); }
+.grid.tree .grprow.sub td::before { content: ''; position: absolute; left: calc(var(--g0) + (var(--d) - 1) * 24px); top: 50%; width: 10px; border-top: 1.5px solid var(--line2); }
+.grid.tree .srow td:first-child, .grid.tree .grprow.sub td, .grid.tree.nested .srow td:first-child, .grid.tree.nested .grprow.sub td {
+  background-image: linear-gradient(var(--line2), var(--line2)), repeating-linear-gradient(to right, var(--line2) 0 1.5px, transparent 1.5px 24px);
+  background-size: 0 0, calc(var(--d, 0) * 24px) 100%; background-position: 14px 0, var(--g0) 0; background-repeat: no-repeat; }
+.grid.tree.nested .srow td:first-child, .grid.tree.nested .grprow.sub td { background-size: 1.5px 100%, calc(var(--d, 0) * 24px) 100%; }
+#bcastTree details details { margin-left: 16px; }
 /* environment rows */
 .envtr td { padding: 8px 12px; cursor: pointer; user-select: none; position: relative; background: color-mix(in srgb, var(--ec) 10%, var(--bg)); border-bottom: 1px solid var(--line); }
 .envtr:hover td { background: color-mix(in srgb, var(--ec) 18%, var(--bg)); }
@@ -1478,6 +1522,8 @@ button.icon.star.on .ti { fill: currentColor; }
 .treepop .grprow .grpmute { margin-right: 0; }
 .treepop .gacts { display: none; } /* group / environment management stays on the All Servers page */
 .treepop .tpbody { overflow-x: hidden; }
+.treepop .tpnew { margin-top: 6px; text-align: left; }
+.treepop .tpnew[hidden] { display: none; }
 
 /* Server form: IP + port on one line (port fits 5 digits); run script on connect: filters above, script + Run once below */
 #serverDlg .two.hp { grid-template-columns: minmax(0, 1fr) auto; }
@@ -1763,3 +1809,78 @@ dialog.apps-pick label.bcitem b { font-weight: 500; }
 #actDlg .tglist input { width: auto; flex: none; margin: 0; }
 .tglist label span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tglist small { color: var(--muted); }
+
+/* Server → Applications card: status stripe, issue line, Compact / Large size */
+.sacard { overflow: hidden; }
+.sacard::before { content: ''; position: absolute; inset: 0 auto 0 0; width: 3px; background: var(--st); opacity: .85; }
+.sasize > button { height: 26px; padding: 0 10px; border: 0; border-radius: 0; background: transparent; color: var(--muted); font-size: 12px; }
+.sasize > button + button { border-left: 1px solid var(--line); }
+.sasize > button.on { background: var(--accent-dim); color: var(--accent); }
+.saissues { display: flex; flex-wrap: wrap; gap: 4px; }
+.saissues span { font-size: 11.5px; padding: 2px 8px; border-radius: 999px; color: var(--st); background: color-mix(in srgb, var(--st) 12%, transparent); }
+.saprocs .saproc { padding: 1px 8px; border-radius: 999px; background: var(--bg); border: 1px solid var(--line); }
+.sarecent { display: flex; flex-direction: column; gap: 3px; padding-top: 8px; border-top: 1px dashed var(--line); }
+.sarecent > span { font-size: 9.5px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin-bottom: 2px; }
+.sanote { display: flex; align-items: center; gap: 8px; font-size: 12px; min-width: 0; }
+.sanote i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.sanote.warn i { background: var(--warn); } .sanote.error i { background: var(--error); }
+.sanote b { font-weight: 500; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sanote small { color: var(--muted); flex: none; }
+.sacards.big { grid-template-columns: repeat(auto-fill, minmax(520px, 1fr)); gap: 16px; }
+.sacards.big .sacard { padding: 18px 22px 12px; gap: 14px; }
+.sacards.big .satitle b { font-size: 17px; }
+.sacards.big .satitle small { font-size: 12.5px; }
+.sacards.big .sadot { width: 12px; height: 12px; }
+.sacards.big .satile { padding: 10px 12px; }
+.sacards.big .satile b { font-size: 18px; }
+.sacards.big .sadet { grid-template-columns: 96px minmax(0, 1fr); font-size: 13px; }
+.sacards.big .sadet > span:last-child { white-space: normal; overflow-wrap: anywhere; }
+.sacards.big footer { font-size: 11.5px; }
+
+/* Applications editor: floating Save/Cancel bar, row labels, foldable sections */
+.apps-body > .deditor { overflow: visible; flex: none; } /* the scroller is .apps-root, so the sticky bar sticks there */
+.apps-body > .deditor > .dhead { top: -4px; background: var(--panel); padding: 8px 6px; margin: 0 -4px; box-shadow: 0 3px 8px #0006; border-radius: 0 0 8px 8px; z-index: 5; }
+.apps-fh { cursor: pointer; user-select: none; }
+.apps-chev { width: 14px; flex: none; color: var(--muted); text-align: center; }
+.apps-fsum { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding-left: 22px; }
+.apps-fsum > .apps-sline { flex-basis: 100%; }
+.apps-fbody { display: flex; flex-direction: column; gap: 8px; }
+.apps-lab { align-items: center; cursor: pointer; border: 1px solid var(--line); border-radius: 6px; background: var(--panel2); padding: 4px 8px; min-width: 0; }
+.apps-lab:hover { border-color: var(--accent); }
+.apps-lab code { font-size: 11.5px; overflow-wrap: anywhere; }
+
+/* Applications editor: no folding; sections only as wide as their content (min ~half the old width), lines open one at a time */
+.apps-fh { cursor: default; }
+.apps-body > .deditor > section.dcard { align-self: flex-start; width: fit-content; min-width: min(100%, 440px); max-width: 100%; box-sizing: border-box; }
+.apps-edl { align-items: center; }
+/* Label badges + flavor dropdowns: green */
+.apps-osb, .apps-osb.all { color: #3ecf8e; background: #3ecf8e22; }
+.apps-dd > summary { color: #3ecf8e; background: #3ecf8e1a; border-color: #3ecf8e66; }
+.apps-dd > summary::after { color: #3ecf8e; }
+
+/* Settings → Account → See current backup */
+#backupDlg { width: min(720px, 92vw); }
+.acctwho { display: flex; align-items: center; gap: 10px; } .acctwho button { margin-left: auto; }
+#backupDlg .bkq { width: 100%; margin-bottom: 8px; }
+#backupDlg .bkbody { max-height: 55vh; overflow: auto; }
+#backupDlg .srow td.r { width: 1%; }
+#backupDlg h4 { margin: 4px 0 6px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.bkset { max-height: 60vh; overflow: auto; }
+.bkchips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+.bkchip { background: var(--panel2); border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; font-size: 12px; color: var(--muted); }
+.bkchip b { color: var(--fg); }
+.bkkv { display: grid; grid-template-columns: max-content 1fr; gap: 0; margin: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; font-size: 12.5px; }
+.bkkv dt, .bkkv dd { margin: 0; padding: 5px 10px; border-top: 1px solid var(--line); }
+.bkkv dt:first-of-type, .bkkv dt:first-of-type + dd { border-top: 0; }
+.bkkv dt { color: var(--muted); background: var(--panel2); }
+.pill { font-size: 11px; font-weight: 600; border-radius: 4px; padding: 0 6px; }
+.pill.on { color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, transparent); }
+.pill.off { color: var(--muted); background: var(--panel2); }
+
+/* Settings → Keep alive: everything below the switch greys out when it is off */
+#kaDeps.kaoff { opacity: .45; pointer-events: none; }
+.kawarn { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 8px; border-left: 3px solid var(--warn);
+  background: color-mix(in srgb, var(--warn) 10%, var(--panel2)); }
+#actDlg label.kaagain { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 12.5px; color: var(--muted); }
+#actDlg label.kaagain input { width: auto; margin: 0; }
+.kadis { margin-left: 8px; font-size: 11px; font-weight: 600; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 6px; }
