@@ -61,7 +61,8 @@ const enc = s => safeStorage.encryptString(s).toString('base64');
 const dec = s => safeStorage.decryptString(Buffer.from(s, 'base64'));
 
 let win;
-const send = (...a) => win?.webContents.send(...a);
+// The window can be gone while SSH sockets etc. still close (on quit): then there is no one to tell.
+const send = (...a) => { if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(...a); };
 const conns = new Map();  // connId -> { conn, serverId, uname, sftp, err }
 const shells = new Map(); // shellId -> stream
 const tails = new Map();  // tailId -> stream
