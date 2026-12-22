@@ -368,9 +368,10 @@ async function newTabGroup({ name = '', color = '', list, ticked }) {
   show(cur, true);
   tabGroups.list.push(g);
   setTabGroup(chosen.map(s => s.id), g);
+  arrangeTabs(s => tabGroupOf(s.id) === g);
 }
 const newTabGroupFromTabs = sid => newTabGroup({ list: tabIds().map(id => servers.find(s => s.id === id) || views.get(id).server), ticked: s => (sid ? s.id === sid : !tabGroupOf(s.id)) });
-const serversOfEnv = e => servers.filter(s => envOfServer(s) === e.id).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+const serversOfEnv = e => arrangeServers(servers.filter(s => envOfServer(s) === e.id).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })));
 const newTabGroupFromEnv = e => newTabGroup({ name: e.name, color: e.color, list: serversOfEnv(e), ticked: () => true });
 async function editTabGroup(g) {
   let color = g.color;
@@ -506,6 +507,38 @@ const envById = id => envs.list.find(e => e.id === id);
 const envIcon = e => (e?.shared ? '👥' : '👤'); // shared with the team / only yours
 const envOfGroup = g => (envById(envs.groups[g]) ? envs.groups[g] : 'local');
 const envOfServer = s => (s.team ? 'team' : s.group ? envOfGroup(s.group) : envById(s.env) ? s.env : 'local');
+// Manual order of the servers: drag rows up / down in All Servers. { 'g:<group>' | 'e:<env id>' (ungrouped): [server ids] };
+// a group without an entry keeps the default order. Open tabs follow it too.
+let srvOrder = {};
+try { srvOrder = JSON.parse(localStorage.getItem('srvOrder')) || {}; } catch { /* default order */ }
+const saveSrvOrder = () => { try { localStorage.setItem('srvOrder', JSON.stringify(srvOrder)); } catch { /* not remembered */ } };
+const orderKey = s => (s.group ? 'g:' + s.group : 'e:' + envOfServer(s));
+const arrangeServers = list => arrange(list, orderKey, s => srvOrder[orderKey(s)]);
+const byStarName = (a, b) => b.starred - a.starred || a.name.localeCompare(b.name); // the default order in All Servers
+function setSrvOrder(key, ids) { // ids: null = back to the default order
+  if (ids) srvOrder[key] = ids; else delete srvOrder[key];
+  saveSrvOrder();
+  if (ids) arrangeTabs(s => orderKey(s) === key);
+}
+// Open tabs of arranged servers swap places to match; a tab never leaves its tab group.
+function arrangeTabs(which) {
+  const tabs = tabIds().map(id => servers.find(s => s.id === id) || { id });
+  const next = arrange(tabs, s => `${tabGroups.of[s.id] || ''}|${orderKey(s)}`, s => (s.host && which(s) ? srvOrder[orderKey(s)] : undefined));
+  if (next.every((s, i) => s === tabs[i])) return;
+  for (const s of next) $('#treeTab').before(views.get(s.id).tabEl);
+  layoutTabGroups();
+  saveTabs();
+}
+// A new tab of an arranged server goes next to the open tabs of its group, in that order (otherwise it stays last).
+function placeTab(s) {
+  const order = !s.local && srvOrder[orderKey(s)];
+  if (!order || tabGroupOf(s.id)) return;
+  const rank = id => { const i = order.indexOf(id); return i < 0 ? order.length : i; };
+  const mates = tabIds().filter(id => id !== s.id && !tabGroupOf(id) && servers.some(x => x.id === id && orderKey(x) === orderKey(s)));
+  if (!mates.length) return;
+  const before = mates.find(id => rank(id) > rank(s.id)), tab = views.get(s.id).tabEl;
+  if (before) views.get(before).tabEl.before(tab); else views.get(mates.at(-1)).tabEl.after(tab);
+}
 const inEnv = s => curEnv === 'all' || envOfServer(s) === curEnv;
 // Environment used for a script run on a server (local terminals: the switcher's, or Local).
 const runEnv = sid => { const s = servers.find(x => x.id === sid); return envById(s ? envOfServer(s) : curEnv) || envById('local'); };
@@ -590,7 +623,7 @@ function renderNavTree() {
   };
   const caret = open => el('span', { className: 'tcaret', textContent: open ? '▾' : '▸' });
   $('#navTree').replaceChildren(...groupNames().flatMap(name => {
-    const members = servers.filter(s => groupOf(s) === name && inEnv(s)).sort((a, b) => a.name.localeCompare(b.name));
+    const members = arrangeServers(servers.filter(s => groupOf(s) === name && inEnv(s)).sort((a, b) => a.name.localeCompare(b.name)));
     const open = navGroupOpen(name);
     const caretEl = caret(open);
     caretEl.onclick = e => { e.stopPropagation(); navFold(name); };
@@ -641,6 +674,7 @@ async function navGroupMenu(name, members, inTable = false) {
   const open = navGroupOpen(name), closed = members.filter(s => !views.has(s.id));
   const ids = idsOfGroup(name), gm = allMuted(ids);
   const inherit = members.filter(s => s.autoName && canEdit(s));
+  const arranged = [...new Set(members.map(orderKey))].filter(k => srvOrder[k]);
   const connectAll = async () => {
     if (closed.length > 5 && !(await ask({ title: `Connect ${closed.length} servers?`, body: `Opens a tab for every server in ${name}.`, ok: 'Connect all' }))) return;
     closed.forEach(openInBackground);
@@ -656,6 +690,7 @@ async function navGroupMenu(name, members, inTable = false) {
     delServers: () => deleteGroupServers(name, members),
     refreshNames: () => refreshNames(inherit),
     bulk: () => bulkEdit(name, members),
+    byName: () => { arranged.forEach(k => setSrvOrder(k, null)); repaintOrder(); },
   })[await api.menu([
     ...(inTable ? [] : [{ id: 'open', label: 'Open group' }, { id: 'fold', label: open ? 'Collapse' : 'Expand' }, { sep: true }]),
     { id: 'connectAll', label: `Connect all${closed.length ? ` (${closed.length})` : ''}`, enabled: !!closed.length },
@@ -664,6 +699,7 @@ async function navGroupMenu(name, members, inTable = false) {
     { id: 'mute', label: gm ? `Unmute all servers in ${name}` : `Mute all servers in ${name}`, enabled: ids.length > 0 },
     { id: 'refreshNames', label: `Refresh hosts names${inherit.length ? ` (${inherit.length})` : ''}`, enabled: !!inherit.length },
     { id: 'bulk', label: 'Edit Group Servers (bulk)…', enabled: members.length > 0 },
+    { id: 'byName', label: 'Sort servers by name again', enabled: arranged.length > 0 }, // after dragging them into another order
     { sep: true },
     ...(name === UNGROUPED ? [] : [{ id: 'edit', label: 'Edit group…' }, { id: 'del', label: 'Delete group…' }]),
     { id: 'delServers', label: `Delete all servers in ${name}…`, enabled: members.some(canEdit) },
@@ -942,8 +978,8 @@ function serverRow(s, popup = false) {
         typeOf(s) === 'rdp' ? `Open SSH (Windows OpenSSH, port ${s.sshPort || 22}) with the same login` : 'Connect', () => connectServer(s), 'primary conn'), s.id, 'ssh')));
   tr.dataset.sid = s.id;
   if (!popup) {
-    if (canEdit(s) && !s.team) dragSrc(tr, { srv: s });
-    dropZone(tr, envOfServer(s), s.group || '');
+    dragSrc(tr, { srv: s });
+    serverDrop(tr, s);
   }
   tr.oncontextmenu = e => { e.preventDefault(); navServerMenu(s); };
   tr.onclick = e => {
@@ -1021,18 +1057,19 @@ const srvFields = fieldPicker({ id: 'srvFieldsPop', key: 'srvFields', button: '#
 $('#srvFields').popoverTargetElement = srvFields.pop;
 // Online / offline counters (painted by paintAvail as checks come in).
 const upDown = list => { const e = el('span', { className: 'updown' }); e.dataset.ud = list.map(s => s.id).join(','); return e; };
-// Drag and drop: servers onto a group / environment / another server; groups onto an environment.
+// Drag and drop: servers up / down between other servers (order, and their group if it is another one), or onto a group / environment; groups onto an environment.
 let dragItem = null; // { srv } | { grp, env }
 function dragSrc(row, item, title) {
   row.draggable = true;
   if (title) row.title = title;
   row.ondragstart = ev => { dragItem = item; ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', item.grp || item.srv.name); row.classList.add('dragging'); };
-  row.ondragend = () => { dragItem = null; row.classList.remove('dragging'); document.querySelectorAll('#serverRows .over').forEach(x => x.classList.remove('over')); };
+  row.ondragend = () => { dragItem = null; row.classList.remove('dragging'); document.querySelectorAll('#serverRows .over').forEach(x => x.classList.remove('over')); clearIns(); };
 }
+const clearIns = () => document.querySelectorAll('.ins-before, .ins-after').forEach(x => x.classList.remove('ins-before', 'ins-after'));
 // group: target group name ('' = ungrouped in envId), or null for an environment row.
 function dropZone(row, envId, group) {
   const ok = d => d && envId !== 'team' && (d.srv
-    ? (group ?? '') !== (d.srv.group || '') || envOfServer(d.srv) !== envId
+    ? !d.srv.team && ((group ?? '') !== (d.srv.group || '') || envOfServer(d.srv) !== envId)
     : d.env !== envId);
   row.ondragover = ev => { if (ok(dragItem)) { ev.preventDefault(); ev.dataTransfer.dropEffect = 'move'; row.classList.add('over'); } };
   row.ondragleave = ev => { if (!row.contains(ev.relatedTarget)) row.classList.remove('over'); };
@@ -1041,13 +1078,51 @@ function dropZone(row, envId, group) {
     const d = dragItem; dragItem = null;
     if (!ok(d)) return;
     if (d.grp) return moveGroup(d.grp, envId);
-    const to = group ?? '';
-    try {
-      await api.servers.save({ ...d.srv, group: to, env: envId });
-      toast(`${d.srv.name} moved to ${to || `${envById(envId)?.name} (no group)`}`);
-    } catch (err) { toast(cleanErr(err), true); }
+    await moveServer(d.srv, envId, group ?? '');
     refreshServers();
   };
+}
+async function moveServer(s, envId, group) { // true = moved
+  try {
+    await api.servers.save({ ...s, group, env: envId });
+    toast(`${s.name} moved to ${group || `${envById(envId)?.name} (no group)`}`);
+    return true;
+  } catch (err) { toast(cleanErr(err), true); return false; }
+}
+// A server row takes a dragged server above or below it: a new order in its own group, or a move into this group at that place.
+// Team servers can be put in order (only for you), not moved. A dragged group is handled as on the group's row.
+function serverDrop(row, s) {
+  const envId = envOfServer(s), key = orderKey(s);
+  dropZone(row, envId, s.group || '');
+  const { ondragover, ondragleave, ondrop } = row;
+  const ok = d => d.id !== s.id && (orderKey(d) === key || (!d.team && envId !== 'team'));
+  const isAfter = ev => { const r = row.getBoundingClientRect(); return ev.clientY > r.top + r.height / 2; };
+  row.ondragover = ev => {
+    const d = dragItem?.srv;
+    if (!d) return ondragover(ev);
+    if (!ok(d)) return;
+    ev.preventDefault(); ev.dataTransfer.dropEffect = 'move';
+    const after = isAfter(ev);
+    row.classList.toggle('ins-after', after); row.classList.toggle('ins-before', !after);
+  };
+  row.ondragleave = ev => { ondragleave(ev); if (!row.contains(ev.relatedTarget)) row.classList.remove('ins-before', 'ins-after'); };
+  row.ondrop = async ev => {
+    const d = dragItem?.srv;
+    if (!d) return ondrop(ev);
+    ev.preventDefault(); dragItem = null; clearIns();
+    if (!ok(d)) return;
+    const after = isAfter(ev), same = orderKey(d) === key;
+    if (!same && !(await moveServer(d, envId, s.group || ''))) return;
+    // the whole group in its current order, also what a search or filter hides now
+    const ids = arrangeServers(servers.filter(x => orderKey(x) === key).sort(byStarName)).map(x => x.id);
+    if (!same) await refreshServers(); // the server is in its new group before its tab is placed
+    setSrvOrder(key, moveId(ids, d.id, s.id, after));
+    repaintOrder();
+  };
+}
+function repaintOrder() {
+  renderServers(); renderNavTree();
+  if (homeMode === 'envs') renderEnvPage();
 }
 // All Servers tree rows (environment → group → server), shared by the All Servers page and the + popover.
 // shut(key) / fold(key): fold state ('env:<id>' or group name). popup(tr, s): the popover adapts each server row (no drag and drop).
@@ -1113,14 +1188,14 @@ function renderServers() {
   paintOsFilter();
   const q = $('#filter').value.toLowerCase();
   const g = modeGroup();
-  const list = servers
+  const list = arrangeServers(servers
     .filter(s => homeMode !== 'fav' || s.starred)
     .filter(inEnv)
     .filter(s => !g || groupOf(s) === g)
     .filter(s => availOk(s))
     .filter(osOk)
     .filter(s => !q || [s.name, s.host, s.username, s.group || '', s.details || '', ...tagsOf(s)].some(x => x.toLowerCase().includes(q)))
-    .sort((a, b) => b.starred - a.starred || a.name.localeCompare(b.name));
+    .sort(byStarName));
   $('#countBadge').textContent = `${list.length} server${list.length === 1 ? '' : 's'}`;
   $('#homeTitle').textContent = g || (homeMode === 'fav' ? 'Favorites' : curEnv === 'all' ? 'All Servers' : envById(curEnv)?.name || 'All Servers');
   const tree = srvView() === 'tree', nested = curEnv === 'all' && !g; // All environments: Environment → Group → Server
@@ -1144,9 +1219,9 @@ const tpLast = () => { try { return JSON.parse(localStorage.getItem('treeLast'))
 const tpSave = (group, scroll = treePop.querySelector('.tpbody').scrollTop) => { try { localStorage.setItem('treeLast', JSON.stringify({ group, scroll })); } catch { /* not remembered */ } };
 function renderTreePop() {
   const q = treePop.querySelector('.tpq').value.toLowerCase();
-  const list = servers.filter(inEnv)
+  const list = arrangeServers(servers.filter(inEnv)
     .filter(s => !q || [s.name, s.host, s.username, s.group || '', s.details || '', ...tagsOf(s)].some(x => x.toLowerCase().includes(q)))
-    .sort((a, b) => b.starred - a.starred || a.name.localeCompare(b.name));
+    .sort(byStarName));
   const nested = curEnv === 'all';
   treePop.querySelector('table').classList.toggle('nested', nested);
   treePop.querySelector('tbody').replaceChildren(...serverTreeRows(list, {
@@ -1318,6 +1393,7 @@ function editGroup(name = '', env = '') {
         const next = await api.groups.save(name, f.elements.name.value, color, f.elements.env.value);
         if (name && next !== name) {
           if (collapsed.delete(name)) { collapsed.add(next); saveCollapsed(); }
+          if (srvOrder['g:' + name]) { srvOrder['g:' + next] = srvOrder['g:' + name]; delete srvOrder['g:' + name]; saveSrvOrder(); }
           if (modeGroup() === name) homeMode = 'group:' + next;
         }
         toast(name ? `Group renamed to ${next}` : `Group ${next} created`);
@@ -2962,7 +3038,7 @@ function bcastOptions() {
   const f = $('#bcastQ').value.trim().toLowerCase();
   const hit = s => !f || [s.name, s.host, s.username, s.group, s.details, s.port, ...tagsOf(s)].join(' ').toLowerCase().includes(f);
   const tree = groupNames().map(g => {
-    const list = servers.filter(s => groupOf(s) === g && hit(s)).sort((a, b) => a.name.localeCompare(b.name));
+    const list = arrangeServers(servers.filter(s => groupOf(s) === g && hit(s)).sort((a, b) => a.name.localeCompare(b.name)));
     if (!list.length) return null;
     return el('details', { open: true }, tintGroup(el('summary', {}, el('span', { textContent: g }), el('small', { textContent: list.length }),
       el('button', { type: 'button', className: 'bcall', textContent: 'Add all', title: `Add every server of ${g} (the ones already added are skipped)`,
@@ -3260,7 +3336,7 @@ async function tabMenu(sid) {
   })[pick]?.();
 }
 
-async function openServer(s) {
+async function openServer(s, { place = true } = {}) { // place: false = keep the tab last (reopening the saved tabs in their order)
   if (views.has(s.id)) return show(s.id);
 
   const root = $('#serverTpl').content.firstElementChild.cloneNode(true);
@@ -3275,6 +3351,7 @@ async function openServer(s) {
   tabEl.oncontextmenu = e => { e.preventDefault(); tabMenu(s.id); };
   const v = { root, tabEl, connId: null, panel: 'files', server: s, failed: false };
   views.set(s.id, v);
+  if (place) placeTab(s);
   layoutTabGroups();
   saveTabs();
 
@@ -4905,7 +4982,7 @@ loadAcct().then(refreshServers).then(() => {
   try { ids = JSON.parse(localStorage.getItem('openTabs')) || []; } catch { /* nothing to reopen */ }
   for (const sid of ids) {
     const s = sid === LOCAL ? LOCAL_SERVER : servers.find(x => x.id === sid);
-    if (s) openServer(s);
+    if (s) openServer(s, { place: false });
   }
   pruneTabGroups();
   show('home');
@@ -5076,7 +5153,7 @@ function renderEnvPage() {
     dropZone(row, e.id, '');
     col2.push(row);
   }
-  const list = (g == null ? [] : inGroup(g)).filter(x => !q || has(e.name) || has(g) || srvMatch(x)).sort((a, b) => b.starred - a.starred || a.name.localeCompare(b.name));
+  const list = arrangeServers((g == null ? [] : inGroup(g)).filter(x => !q || has(e.name) || has(g) || srvMatch(x)).sort(byStarName));
   const gname = g === UNG ? 'Ungrouped' : g;
   const grid = envUi.view === 'grid';
   const shown = ENV_LIST_FIELDS.filter(f => envFields.has('list', f[0])), cells = [1, ...ENV_GRID_FIELDS.filter(f => envFields.has('grid', f[0])).map(f => f[2])].sort((a, b) => a - b);
@@ -5091,7 +5168,8 @@ function renderEnvPage() {
         acts(muteBtn([x.id], x.name), iconBtn('✎', canEdit(x) ? 'Edit' : 'Your login for this team server', () => editServer(x)),
           iconBtn('▶', 'Connect', () => connectServer(x)))], null, `${x.name} (${x.host}): double-click to connect`);
       row.ondblclick = () => (views.has(x.id) ? show(x.id) : openInBackground(x));
-      if (canEdit(x) && !x.team) drag(row, { srv: x });
+      drag(row, { srv: x });
+      serverDrop(row, x);
       row.style.gridTemplateColumns = tpl;
       return row;
     })];
