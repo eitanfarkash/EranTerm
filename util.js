@@ -290,7 +290,33 @@ const groupTree = (names, parents) => {
   return [...all].filter(n => !parents[n]).sort((a, b) => a.localeCompare(b)).flatMap(n => groupsUnder(n, parents)).filter(n => all.has(n));
 };
 
+// Manual order (servers dragged in All Servers). orderOf(item) -> the saved ids of its group, or undefined = not arranged.
+// Items of an arranged group swap places among themselves; everything else stays put. Ids not in the saved order go last.
+function arrange(items, bucketOf, orderOf) {
+  const buckets = new Map();
+  items.forEach((x, i) => {
+    if (!orderOf(x)) return;
+    const k = bucketOf(x);
+    if (!buckets.has(k)) buckets.set(k, []);
+    buckets.get(k).push(i);
+  });
+  const out = [...items];
+  for (const slots of buckets.values()) {
+    const order = orderOf(items[slots[0]]), rank = x => { const i = order.indexOf(x.id); return i < 0 ? order.length : i; };
+    slots.map(i => items[i]).sort((a, b) => rank(a) - rank(b)).forEach((x, n) => { out[slots[n]] = x; });
+  }
+  return out;
+}
+// ids with id moved (or added) right before / after target.
+function moveId(ids, id, target, after) {
+  if (id === target) return [...ids];
+  const out = ids.filter(x => x !== id), i = out.indexOf(target);
+  out.splice(i < 0 ? out.length : i + (after ? 1 : 0), 0, id);
+  return out;
+}
+
 if (typeof module !== 'undefined') module.exports = {
+  arrange, moveId,
   cleanParents, groupPath, groupsUnder, groupTree,
   histPolicy, pruneHist,
   screenCmd, wordSteps, parseVars, varsText, fillVars, scriptKeys, fmtSize,

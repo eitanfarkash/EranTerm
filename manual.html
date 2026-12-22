@@ -64,6 +64,7 @@
     <a href="#logs">Logs</a>
     <a href="#metrics">Metrics &amp; alerts</a>
     <a href="#docker">Docker</a>
+    <a href="#screens">Screens</a>
     <a href="#deploy">Deployments</a>
     <a href="#ai">AI assistant</a>
     <a href="#settings">Settings &amp; updates</a>
@@ -93,6 +94,7 @@
     <li><b>Groups</b>: click <b>＋</b> next to <i>Groups</i> to create one, or type a new group name when you edit a server. You can rename or delete a group from its row; deleting a group keeps its servers.</li>
     <li><b>Subgroups</b>: a group can hold other groups, as deep as you need. Right-click a group and choose <b>Add subgroup…</b>, click the people button on its row, pick <b>Inside group</b> in the group's Edit dialog, or drag a group onto another one. Drag it onto an environment to bring it back to the top. A subgroup is always in the environment of the group above it, so moving a group moves everything inside it. Counters, <b>Connect all</b>, <b>Mute all</b>, bulk edit and <b>Delete all servers</b> on a group include its subgroups. Deleting a group moves its subgroups, and the servers you keep, to the group above it. Group names stay unique, also across levels.</li>
     <li><b>Environment from a cluster YAML</b>: on the <b>Environments</b> page click the import button next to <b>＋</b>, or pick <b>＋ From cluster YAML…</b> in the environment list of the side menu. Paste a link to the file or choose it, check the list, and create. The environment gets the file's name, and so does the group the servers are in; both get the same color, one that no other environment or group uses; every entry of <code>cnodes</code>, <code>dnodes</code> and <code>clients</code> becomes a server named after the cluster, with <code>v</code> for <code>vast</code> and without a suffix such as <code>-kfs</code>: <code>v100cn1</code>, <code>v100dn1</code>, <code>v100lg1</code>. One more server is the cluster itself: its name and its address are both <code>v100</code>. After reading the file the app asks which of your saved <a href="#users">Users</a> they all log in with; you can also leave it empty and set the login later.</li>
+    <li><b>Order of the servers</b>: drag a server up or down in <b>All Servers</b> (or on the <b>Environments</b> page); a line shows where it lands. Dropped between the servers of another group, it moves to that group. The side menu and the open tabs follow the order: open tabs of that group are rearranged, and a new tab opens in its place among them. You can still drag tabs by hand. Servers you add later go last. To go back, right-click the group and choose <b>Sort servers by name again</b>. The order is kept on this computer.</li>
     <li><b>Group colors</b>: in the group's Edit dialog, pick a soft color (or none). It tints the group's row on Home, its entry in the side menu, and the tabs of that group's servers.</li>
     <li><b>Export and import servers</b>: the two file buttons above the list on <b>All Servers</b>. Export asks what to write: all your servers, or one environment. The file (<code>.json</code>) has no logins: no usernames, passwords, domains, key files or saved users, and no environment parameters. Set the logins after importing, e.g. for a whole group with <b>Edit Group Servers (bulk)…</b>. Importing the file of one environment puts the servers back in the environment of that name and creates it if needed; a group you already have stays where it is. Servers with the same name and address are skipped.</li>
     <li>The <b>State</b> column shows whether the server answers: <b>green</b> = available, <b>red</b> = not available, <b>grey</b> = not checked yet. Hover the dot for the date and time of the last check.</li>
@@ -225,11 +227,22 @@ journalctl -u {{service}} -n {{lines}} --no-pager</code></pre>
 
   <h2 id="docker">Docker</h2>
   <ul>
-    <li><b>🐳 Docker</b> in a server's side menu lists its containers each time you open it: name and image, status (with <i>healthy</i> / <i>unhealthy</i> when the container has a health check), published ports, CPU and memory. CPU and memory appear a moment after the list.</li>
+    <li><b>🐳 Docker</b> in a server's side menu lists its containers each time you open it: name and image, status (with <i>healthy</i> / <i>unhealthy</i> when the container has a health check), published ports, CPU and memory. CPU and memory appear a moment after the list. CPU is the share of the whole server (0–100%); <code>docker stats</code> itself counts each CPU as 100%, so hover the CPU cell for that figure and the number of CPUs in use.</li>
     <li>Running containers are listed first. Tick <b>Show stopped</b> to also see stopped ones, type in <b>Filter containers…</b> to narrow the list, and pick an <b>Auto-refresh</b> rate to keep it current while the tab is open. Hover a row for its ID, command and creation time.</li>
     <li><b>≡ Logs</b> follows the container's log (last 200 lines, then new ones) and <b>›_ Shell</b> opens <code>bash</code> (or <code>sh</code>) inside it, each in a new terminal session named after the container. Press <kbd>Ctrl</kbd>+<kbd>C</kbd> to stop following, or <code>exit</code> to leave the shell.</li>
     <li><b>⟳ Restart</b> asks first, then runs <code>docker restart</code> and lists the containers again. On a stopped container it starts it.</li>
-    <li>If the login user may not use Docker (not in the <code>docker</code> group), EranTerm uses <code>sudo</code>: passwordless sudo or the user's saved password. Logs and Shell then type <code>sudo</code> too.</li>
+    <li>If listing fails for the login user (not in the <code>docker</code> group, or <code>docker</code> only on root's path), EranTerm tries again with <code>sudo</code>: passwordless sudo or the user's saved password, also on servers where sudo requires a terminal (<code>requiretty</code>). The summary then says <i>listed with sudo</i>, and Logs and Shell type <code>sudo</code> too. If sudo needs a password and none is saved, the tab says so: save the password in the server's (or its saved user's) settings.</li>
+  </ul>
+
+  <h2 id="screens">Screens</h2>
+  <p>GNU <code>screen</code> keeps programs running on the server after you disconnect. The <code>screen</code> package must be installed there; Windows servers don't have it.</p>
+  <ul>
+    <li><b>❐ Screens</b> in a server's side menu lists the login user's screens each time you open it: name, whether someone is in it (<i>Attached</i>) or not (<i>Detached</i>), and when it was created if the server's version says so. Screens started with <code>sudo</code> or by another user are not listed.</li>
+    <li><b>＋ New screen</b> asks for a name (letters, digits, <code>-</code> and <code>_</code>), creates the screen and enters it.</li>
+    <li><b>›_ Enter</b> opens the screen in a terminal session of its own, named after it. If it is already open in this server's tab, the button says <b>›_ Go to</b> and shows that session. Entering a screen that is attached elsewhere shares it: nobody is disconnected.</li>
+    <li><b>❐ Screens ▾</b> next to the terminal session tabs switches between screens, or creates one, without leaving the terminal.</li>
+    <li>To leave a screen running, press <kbd>Ctrl</kbd>+<kbd>A</kbd> then <kbd>D</kbd>, or just close the session. <b>⏏ Detach</b> disconnects every terminal from a screen, for example one left open on another computer.</li>
+    <li><b>✎ Rename</b> changes the name only. <b>✕ End</b> asks first, then stops the screen and every program in it. A screen marked <i>Dead</i> crashed or was killed: <b>Remove</b> clears what is left of it.</li>
   </ul>
 
   <h2 id="deploy">Deployments</h2>

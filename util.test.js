@@ -2,7 +2,18 @@ const test = require('node:test');
 const assert = require('node:assert');
 const { execFileSync } = require('node:child_process');
 const { shq, plainText, logLevel, parseLogTime, logRowVisible, fileKind, buildRdp, remoteDir, buildAiRequest, parseAiResponse,
-  normModel, validModel, buildModelsRequest, parseModels, hostKeyDecision, screenCmd, wordSteps } = require('./util');
+  normModel, validModel, buildModelsRequest, parseModels, hostKeyDecision, screenCmd, wordSteps, arrange, moveId } = require('./util');
+
+test('manual server order: arranged groups only, new servers last', () => {
+  const s = (id, g) => ({ id, g }), orders = { x: ['c', 'a', 'gone'] };
+  const run = list => arrange(list, i => i.g, i => orders[i.g]).map(i => i.id).join('');
+  assert.strictEqual(run([s('a', 'x'), s('1', 'y'), s('b', 'x'), s('c', 'x'), s('0', 'y')]), 'c1ab0');
+  assert.strictEqual(run([s('b', 'y'), s('a', 'y')]), 'ba');
+  assert.deepStrictEqual(moveId(['a', 'b', 'c'], 'a', 'c', true), ['b', 'c', 'a']);
+  assert.deepStrictEqual(moveId(['a', 'b', 'c'], 'c', 'a', false), ['c', 'a', 'b']);
+  assert.deepStrictEqual(moveId(['a', 'b'], 'new', 'b', false), ['a', 'new', 'b']);
+  assert.deepStrictEqual(moveId(['a', 'b'], 'a', 'a', true), ['a', 'b']);
+});
 
 test('Option+arrows: columns to the previous word start / next word end', () => {
   const cells = t => [...t];

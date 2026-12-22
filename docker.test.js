@@ -36,6 +36,17 @@ test('docker stats: by name, numbers for percentages', () => {
   assert.strictEqual(s.x.cpu, null);
 });
 
+test('docker stats: CPU as a share of the server when the CPU count is known', () => {
+  const out = '{"Name":"busy","CPUPerc":"350.00%","MemPerc":"1%"}\n{"Name":"idle","CPUPerc":"0.40%","MemPerc":"1%"}';
+  const s = parseStats(out, 8);
+  assert.strictEqual(s.busy.cpu, 43.75);
+  assert.strictEqual(s.busy.cpuCores, 3.5);
+  assert.strictEqual(s.busy.cpus, 8);
+  assert.strictEqual(s.idle.cpu, 0.05);
+  assert.strictEqual(parseStats('{"Name":"r","CPUPerc":"801%"}', 8).r.cpu, 100); // rounding never passes 100
+  assert.strictEqual(parseStats(out, NaN).busy.cpu, 350); // count unknown: docker's own number
+});
+
 test('errors: not installed, no permission, daemon down', () => {
   assert.ok(dockerErr('sh: 1: docker: not found').notInstalled);
   assert.ok(dockerErr("'docker' is not recognized as an internal or external command").notInstalled);
@@ -61,4 +72,18 @@ test('actions: restart only, names checked', () => {
 test('commands: PATH added on Unix only', () => {
   assert.ok(dockerCmd(PS_CMD, false).startsWith('PATH='));
   assert.strictEqual(dockerCmd(PS_CMD, true), PS_CMD);
+});
+
+test('sudo retry: which error is shown when sudo fails too', () => {
+  const { sudoFailure } = require('./docker');
+  const denied = 'permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock';
+  const noRoot = "This needs root. Allow passwordless sudo for this user, or save the user's password on the server so EranTerm can enter it.";
+  assert.strictEqual(sudoFailure(denied, noRoot), noRoot); // permissions: say how to get root
+  assert.strictEqual(sudoFailure('sh: 1: docker: not found', noRoot), 'sh: 1: docker: not found'); // not installed: say so
+  assert.strictEqual(sudoFailure('sh: 1: docker: not found', 'u is not in the sudoers file.  This incident will be reported.'), 'sh: 1: docker: not found');
+  assert.strictEqual(sudoFailure('sh: 1: docker: not found', 'sh: 1: docker: not found'), 'sh: 1: docker: not found');
+  assert.strictEqual(sudoFailure('weird', 'Error response from daemon: x'), 'Error response from daemon: x'); // sudo ran docker: its answer
+  assert.ok(dockerErr('sh: 1: /usr/bin/docker: Permission denied').needsRoot); // a docker binary only root may run
+  assert.ok(dockerErr('Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?').daemonDown);
+  assert.match(dockerCmd(PS_CMD, false), /\/snap\/bin/);
 });
