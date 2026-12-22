@@ -368,9 +368,10 @@ async function newTabGroup({ name = '', color = '', list, ticked }) {
   show(cur, true);
   tabGroups.list.push(g);
   setTabGroup(chosen.map(s => s.id), g);
+  arrangeTabs(s => tabGroupOf(s.id) === g);
 }
 const newTabGroupFromTabs = sid => newTabGroup({ list: tabIds().map(id => servers.find(s => s.id === id) || views.get(id).server), ticked: s => (sid ? s.id === sid : !tabGroupOf(s.id)) });
-const serversOfEnv = e => servers.filter(s => envOfServer(s) === e.id).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+const serversOfEnv = e => arrangeServers(servers.filter(s => envOfServer(s) === e.id).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })));
 const newTabGroupFromEnv = e => newTabGroup({ name: e.name, color: e.color, list: serversOfEnv(e), ticked: () => true });
 async function editTabGroup(g) {
   let color = g.color;
@@ -506,6 +507,38 @@ const envById = id => envs.list.find(e => e.id === id);
 const envIcon = e => (e?.shared ? '👥' : '👤'); // shared with the team / only yours
 const envOfGroup = g => (envById(envs.groups[g]) ? envs.groups[g] : 'local');
 const envOfServer = s => (s.team ? 'team' : s.group ? envOfGroup(s.group) : envById(s.env) ? s.env : 'local');
+// Manual order of the servers: drag rows up / down in All Servers. { 'g:<group>' | 'e:<env id>' (ungrouped): [server ids] };
+// a group without an entry keeps the default order. Open tabs follow it too.
+let srvOrder = {};
+try { srvOrder = JSON.parse(localStorage.getItem('srvOrder')) || {}; } catch { /* default order */ }
+const saveSrvOrder = () => { try { localStorage.setItem('srvOrder', JSON.stringify(srvOrder)); } catch { /* not remembered */ } };
+const orderKey = s => (s.group ? 'g:' + s.group : 'e:' + envOfServer(s));
+const arrangeServers = list => arrange(list, orderKey, s => srvOrder[orderKey(s)]);
+const byStarName = (a, b) => b.starred - a.starred || a.name.localeCompare(b.name); // the default order in All Servers
+function setSrvOrder(key, ids) { // ids: null = back to the default order
+  if (ids) srvOrder[key] = ids; else delete srvOrder[key];
+  saveSrvOrder();
+  if (ids) arrangeTabs(s => orderKey(s) === key);
+}
+// Open tabs of arranged servers swap places to match; a tab never leaves its tab group.
+function arrangeTabs(which) {
+  const tabs = tabIds().map(id => servers.find(s => s.id === id) || { id });
+  const next = arrange(tabs, s => `${tabGroups.of[s.id] || ''}|${orderKey(s)}`, s => (s.host && which(s) ? srvOrder[orderKey(s)] : undefined));
+  if (next.every((s, i) => s === tabs[i])) return;
+  for (const s of next) $('#treeTab').before(views.get(s.id).tabEl);
+  layoutTabGroups();
+  saveTabs();
+}
+// A new tab of an arranged server goes next to the open tabs of its group, in that order (otherwise it stays last).
+function placeTab(s) {
+  const order = !s.local && srvOrder[orderKey(s)];
+  if (!order || tabGroupOf(s.id)) return;
+  const rank = id => { const i = order.indexOf(id); return i < 0 ? order.length : i; };
+  const mates = tabIds().filter(id => id !== s.id && !tabGroupOf(id) && servers.some(x => x.id === id && orderKey(x) === orderKey(s)));
+  if (!mates.length) return;
+  const before = mates.find(id => rank(id) > rank(s.id)), tab = views.get(s.id).tabEl;
+  if (before) views.get(before).tabEl.before(tab); else views.get(mates.at(-1)).tabEl.after(tab);
+}
 const inEnv = s => curEnv === 'all' || envOfServer(s) === curEnv;
 // Environment used for a script run on a server (local terminals: the switcher's, or Local).
 const runEnv = sid => { const s = servers.find(x => x.id === sid); return envById(s ? envOfServer(s) : curEnv) || envById('local'); };
@@ -590,7 +623,7 @@ function renderNavTree() {
   };
   const caret = open => el('span', { className: 'tcaret', textContent: open ? '▾' : '▸' });
   $('#navTree').replaceChildren(...groupNames().flatMap(name => {
-    const members = servers.filter(s => groupOf(s) === name && inEnv(s)).sort((a, b) => a.name.localeCompare(b.name));
+    const members = arrangeServers(servers.filter(s => groupOf(s) === name && inEnv(s)).sort((a, b) => a.name.localeCompare(b.name)));
     const open = navGroupOpen(name);
     const caretEl = caret(open);
     caretEl.onclick = e => { e.stopPropagation(); navFold(name); };
@@ -641,6 +674,7 @@ async function navGroupMenu(name, members, inTable = false) {
   const open = navGroupOpen(name), closed = members.filter(s => !views.has(s.id));
   const ids = idsOfGroup(name), gm = allMuted(ids);
   const inherit = members.filter(s => s.autoName && canEdit(s));
+  const arranged = [...new Set(members.map(orderKey))].filter(k => srvOrder[k]);
   const connectAll = async () => {
     if (closed.length > 5 && !(await ask({ title: `Connect ${closed.length} servers?`, body: `Opens a tab for every server in ${name}.`, ok: 'Connect all' }))) return;
     closed.forEach(openInBackground);
@@ -656,6 +690,7 @@ async function navGroupMenu(name, members, inTable = false) {
     delServers: () => deleteGroupServers(name, members),
     refreshNames: () => refreshNames(inherit),
     bulk: () => bulkEdit(name, members),
+    byName: () => { arranged.forEach(k => setSrvOrder(k, null)); repaintOrder(); },
   })[await api.menu([
     ...(inTable ? [] : [{ id: 'open', label: 'Open group' }, { id: 'fold', label: open ? 'Collapse' : 'Expand' }, { sep: true }]),
     { id: 'connectAll', label: `Connect all${closed.length ? ` (${closed.length})` : ''}`, enabled: !!closed.length },
@@ -664,6 +699,7 @@ async function navGroupMenu(name, members, inTable = false) {
     { id: 'mute', label: gm ? `Unmute all servers in ${name}` : `Mute all servers in ${name}`, enabled: ids.length > 0 },
     { id: 'refreshNames', label: `Refresh hosts names${inherit.length ? ` (${inherit.length})` : ''}`, enabled: !!inherit.length },
     { id: 'bulk', label: 'Edit Group Servers (bulk)…', enabled: members.length > 0 },
+    { id: 'byName', label: 'Sort servers by name again', enabled: arranged.length > 0 }, // after dragging them into another order
     { sep: true },
     ...(name === UNGROUPED ? [] : [{ id: 'edit', label: 'Edit group…' }, { id: 'del', label: 'Delete group…' }]),
     { id: 'delServers', label: `Delete all servers in ${name}…`, enabled: members.some(canEdit) },
@@ -942,8 +978,8 @@ function serverRow(s, popup = false) {
         typeOf(s) === 'rdp' ? `Open SSH (Windows OpenSSH, port ${s.sshPort || 22}) with the same login` : 'Connect', () => connectServer(s), 'primary conn'), s.id, 'ssh')));
   tr.dataset.sid = s.id;
   if (!popup) {
-    if (canEdit(s) && !s.team) dragSrc(tr, { srv: s });
-    dropZone(tr, envOfServer(s), s.group || '');
+    dragSrc(tr, { srv: s });
+    serverDrop(tr, s);
   }
   tr.oncontextmenu = e => { e.preventDefault(); navServerMenu(s); };
   tr.onclick = e => {
@@ -1021,18 +1057,19 @@ const srvFields = fieldPicker({ id: 'srvFieldsPop', key: 'srvFields', button: '#
 $('#srvFields').popoverTargetElement = srvFields.pop;
 // Online / offline counters (painted by paintAvail as checks come in).
 const upDown = list => { const e = el('span', { className: 'updown' }); e.dataset.ud = list.map(s => s.id).join(','); return e; };
-// Drag and drop: servers onto a group / environment / another server; groups onto an environment.
+// Drag and drop: servers up / down between other servers (order, and their group if it is another one), or onto a group / environment; groups onto an environment.
 let dragItem = null; // { srv } | { grp, env }
 function dragSrc(row, item, title) {
   row.draggable = true;
   if (title) row.title = title;
   row.ondragstart = ev => { dragItem = item; ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', item.grp || item.srv.name); row.classList.add('dragging'); };
-  row.ondragend = () => { dragItem = null; row.classList.remove('dragging'); document.querySelectorAll('#serverRows .over').forEach(x => x.classList.remove('over')); };
+  row.ondragend = () => { dragItem = null; row.classList.remove('dragging'); document.querySelectorAll('#serverRows .over').forEach(x => x.classList.remove('over')); clearIns(); };
 }
+const clearIns = () => document.querySelectorAll('.ins-before, .ins-after').forEach(x => x.classList.remove('ins-before', 'ins-after'));
 // group: target group name ('' = ungrouped in envId), or null for an environment row.
 function dropZone(row, envId, group) {
   const ok = d => d && envId !== 'team' && (d.srv
-    ? (group ?? '') !== (d.srv.group || '') || envOfServer(d.srv) !== envId
+    ? !d.srv.team && ((group ?? '') !== (d.srv.group || '') || envOfServer(d.srv) !== envId)
     : d.env !== envId);
   row.ondragover = ev => { if (ok(dragItem)) { ev.preventDefault(); ev.dataTransfer.dropEffect = 'move'; row.classList.add('over'); } };
   row.ondragleave = ev => { if (!row.contains(ev.relatedTarget)) row.classList.remove('over'); };
@@ -1041,13 +1078,51 @@ function dropZone(row, envId, group) {
     const d = dragItem; dragItem = null;
     if (!ok(d)) return;
     if (d.grp) return moveGroup(d.grp, envId);
-    const to = group ?? '';
-    try {
-      await api.servers.save({ ...d.srv, group: to, env: envId });
-      toast(`${d.srv.name} moved to ${to || `${envById(envId)?.name} (no group)`}`);
-    } catch (err) { toast(cleanErr(err), true); }
+    await moveServer(d.srv, envId, group ?? '');
     refreshServers();
   };
+}
+async function moveServer(s, envId, group) { // true = moved
+  try {
+    await api.servers.save({ ...s, group, env: envId });
+    toast(`${s.name} moved to ${group || `${envById(envId)?.name} (no group)`}`);
+    return true;
+  } catch (err) { toast(cleanErr(err), true); return false; }
+}
+// A server row takes a dragged server above or below it: a new order in its own group, or a move into this group at that place.
+// Team servers can be put in order (only for you), not moved. A dragged group is handled as on the group's row.
+function serverDrop(row, s) {
+  const envId = envOfServer(s), key = orderKey(s);
+  dropZone(row, envId, s.group || '');
+  const { ondragover, ondragleave, ondrop } = row;
+  const ok = d => d.id !== s.id && (orderKey(d) === key || (!d.team && envId !== 'team'));
+  const isAfter = ev => { const r = row.getBoundingClientRect(); return ev.clientY > r.top + r.height / 2; };
+  row.ondragover = ev => {
+    const d = dragItem?.srv;
+    if (!d) return ondragover(ev);
+    if (!ok(d)) return;
+    ev.preventDefault(); ev.dataTransfer.dropEffect = 'move';
+    const after = isAfter(ev);
+    row.classList.toggle('ins-after', after); row.classList.toggle('ins-before', !after);
+  };
+  row.ondragleave = ev => { ondragleave(ev); if (!row.contains(ev.relatedTarget)) row.classList.remove('ins-before', 'ins-after'); };
+  row.ondrop = async ev => {
+    const d = dragItem?.srv;
+    if (!d) return ondrop(ev);
+    ev.preventDefault(); dragItem = null; clearIns();
+    if (!ok(d)) return;
+    const after = isAfter(ev), same = orderKey(d) === key;
+    if (!same && !(await moveServer(d, envId, s.group || ''))) return;
+    // the whole group in its current order, also what a search or filter hides now
+    const ids = arrangeServers(servers.filter(x => orderKey(x) === key).sort(byStarName)).map(x => x.id);
+    if (!same) await refreshServers(); // the server is in its new group before its tab is placed
+    setSrvOrder(key, moveId(ids, d.id, s.id, after));
+    repaintOrder();
+  };
+}
+function repaintOrder() {
+  renderServers(); renderNavTree();
+  if (homeMode === 'envs') renderEnvPage();
 }
 // All Servers tree rows (environment → group → server), shared by the All Servers page and the + popover.
 // shut(key) / fold(key): fold state ('env:<id>' or group name). popup(tr, s): the popover adapts each server row (no drag and drop).
@@ -1113,14 +1188,14 @@ function renderServers() {
   paintOsFilter();
   const q = $('#filter').value.toLowerCase();
   const g = modeGroup();
-  const list = servers
+  const list = arrangeServers(servers
     .filter(s => homeMode !== 'fav' || s.starred)
     .filter(inEnv)
     .filter(s => !g || groupOf(s) === g)
     .filter(s => availOk(s))
     .filter(osOk)
     .filter(s => !q || [s.name, s.host, s.username, s.group || '', s.details || '', ...tagsOf(s)].some(x => x.toLowerCase().includes(q)))
-    .sort((a, b) => b.starred - a.starred || a.name.localeCompare(b.name));
+    .sort(byStarName));
   $('#countBadge').textContent = `${list.length} server${list.length === 1 ? '' : 's'}`;
   $('#homeTitle').textContent = g || (homeMode === 'fav' ? 'Favorites' : curEnv === 'all' ? 'All Servers' : envById(curEnv)?.name || 'All Servers');
   const tree = srvView() === 'tree', nested = curEnv === 'all' && !g; // All environments: Environment → Group → Server
@@ -1144,9 +1219,9 @@ const tpLast = () => { try { return JSON.parse(localStorage.getItem('treeLast'))
 const tpSave = (group, scroll = treePop.querySelector('.tpbody').scrollTop) => { try { localStorage.setItem('treeLast', JSON.stringify({ group, scroll })); } catch { /* not remembered */ } };
 function renderTreePop() {
   const q = treePop.querySelector('.tpq').value.toLowerCase();
-  const list = servers.filter(inEnv)
+  const list = arrangeServers(servers.filter(inEnv)
     .filter(s => !q || [s.name, s.host, s.username, s.group || '', s.details || '', ...tagsOf(s)].some(x => x.toLowerCase().includes(q)))
-    .sort((a, b) => b.starred - a.starred || a.name.localeCompare(b.name));
+    .sort(byStarName));
   const nested = curEnv === 'all';
   treePop.querySelector('table').classList.toggle('nested', nested);
   treePop.querySelector('tbody').replaceChildren(...serverTreeRows(list, {
@@ -1318,6 +1393,7 @@ function editGroup(name = '', env = '') {
         const next = await api.groups.save(name, f.elements.name.value, color, f.elements.env.value);
         if (name && next !== name) {
           if (collapsed.delete(name)) { collapsed.add(next); saveCollapsed(); }
+          if (srvOrder['g:' + name]) { srvOrder['g:' + next] = srvOrder['g:' + name]; delete srvOrder['g:' + name]; saveSrvOrder(); }
           if (modeGroup() === name) homeMode = 'group:' + next;
         }
         toast(name ? `Group renamed to ${next}` : `Group ${next} created`);
@@ -2529,16 +2605,16 @@ function makeTerm(host, connId, cwd, serverId, opts = {}) {
   // GNU screen keeps its scrollback to itself on the alternate screen, so neither the wheel nor the scrollbar can reach it.
   // Started from this terminal, we ignore its switch to the alternate screen (what "termcapinfo xterm* ti@:te@" in
   // ~/.screenrc does): screen then draws on the normal screen, and lines it scrolls off land in our scrollback.
-  const scr = { armed: false, on: false }; // armed: Enter ran a screen command; on: screen is drawing (until it exits/detaches)
+  const scr = { armed: false, on: false, left: false, unused: false }; // armed: Enter ran a screen command; on: screen is drawing (until it exits/detaches, then left); unused: nothing typed since it was left
   const altOnly = ps => ps.length > 0 && ps.every(p => p === 47 || p === 1047 || p === 1049);
   term.parser.registerCsiHandler({ prefix: '?', final: 'h' }, ps => {
     if (!scr.armed || !altOnly(ps)) return false;
-    scr.armed = false; scr.on = true;
+    scr.armed = false; scr.on = true; scr.left = false;
     return true; // swallowed: stay on the normal screen
   });
   term.parser.registerCsiHandler({ prefix: '?', final: 'l' }, ps => {
     if (!scr.on || !altOnly(ps)) return false;
-    scr.on = false;
+    scr.on = false; scr.left = scr.unused = true;
     return true;
   });
   term.attachCustomWheelEventHandler(() => term.modes.mouseTrackingMode !== 'none' || term.buffer.active.type === 'normal');
@@ -2548,11 +2624,18 @@ function makeTerm(host, connId, cwd, serverId, opts = {}) {
   t.ready = api.ssh.shell(connId, term.cols, term.rows, cwd).then(id => {
     t.id = id;
     shellsById.set(id, t);
-    term.onData(d => { track(d); send(d); }); // track first: Enter must see the line before the echo
+    term.onData(d => { scr.unused = false; track(d); send(d); }); // track first: Enter must see the line before the echo
     term.onResize(({ cols, rows }) => api.ssh.resize(id, cols, rows));
     api.ssh.resize(id, term.cols, term.rows); // size may have changed while the shell was opening
   }, e => term.writeln(`\x1b[31m${cleanErr(e)}\x1b[0m`));
-  t.run = async cmd => { await t.ready; if (t.id) api.ssh.write(t.id, cmd); };
+  t.run = async cmd => {
+    await t.ready;
+    if (!t.id) return;
+    if (!scr.on && cmd.endsWith('\r') && screenCmd(cmd.slice(0, -1))) { scr.armed = true; scr.left = false; } // not typed, so track() doesn't see it
+    api.ssh.write(t.id, cmd);
+  };
+  t.backFromScreen = () => scr.left && scr.unused; // still at the prompt it returned to
+  t.leftScreen = () => scr.left; // detached from the screen it was in, or that screen ended
   // ---- search: highlight every hit and put a red line on its row in the scrollbar ----
   let hits = [], needleLen = 0, at = -1;
   const rule = el('div', { className: 'srule' }); // red ticks over the scrollbar, one per hit row
@@ -2955,7 +3038,7 @@ function bcastOptions() {
   const f = $('#bcastQ').value.trim().toLowerCase();
   const hit = s => !f || [s.name, s.host, s.username, s.group, s.details, s.port, ...tagsOf(s)].join(' ').toLowerCase().includes(f);
   const tree = groupNames().map(g => {
-    const list = servers.filter(s => groupOf(s) === g && hit(s)).sort((a, b) => a.name.localeCompare(b.name));
+    const list = arrangeServers(servers.filter(s => groupOf(s) === g && hit(s)).sort((a, b) => a.name.localeCompare(b.name)));
     if (!list.length) return null;
     return el('details', { open: true }, tintGroup(el('summary', {}, el('span', { textContent: g }), el('small', { textContent: list.length }),
       el('button', { type: 'button', className: 'bcall', textContent: 'Add all', title: `Add every server of ${g} (the ones already added are skipped)`,
@@ -3253,7 +3336,7 @@ async function tabMenu(sid) {
   })[pick]?.();
 }
 
-async function openServer(s) {
+async function openServer(s, { place = true } = {}) { // place: false = keep the tab last (reopening the saved tabs in their order)
   if (views.has(s.id)) return show(s.id);
 
   const root = $('#serverTpl').content.firstElementChild.cloneNode(true);
@@ -3268,6 +3351,7 @@ async function openServer(s) {
   tabEl.oncontextmenu = e => { e.preventDefault(); tabMenu(s.id); };
   const v = { root, tabEl, connId: null, panel: 'files', server: s, failed: false };
   views.set(s.id, v);
+  if (place) placeTab(s);
   layoutTabGroups();
   saveTabs();
 
@@ -3316,6 +3400,7 @@ async function openServer(s) {
     if (name === 'inv') v.invOpen?.(); // loads the current section the first time
     if (name === 'sapps') v.paintApps?.();
     if (name === 'docker') loadDocker(); // list every time the tab is opened
+    if (name === 'screens') loadScreens();
   }
   root.querySelectorAll('.srvbody > .side .navitem[data-panel]').forEach(b => (b.onclick = () => pickPanel(b.dataset.panel)));
   root.querySelectorAll('.lsplit').forEach(b => (b.onclick = () => { v.lsplit = v.lsplit === b.dataset.split ? null : b.dataset.split; pickPanel('logs'); }));
@@ -4582,7 +4667,7 @@ async function openServer(s) {
         el('td', { className: 'pname' }, el('span', { className: 'dkdot ' + c.state, title: c.state }), el('b', { textContent: c.name }), el('span', { className: 'muted puser', textContent: c.image })),
         el('td', {}, c.status.replace(/\s*\((?:healthy|unhealthy|health: starting)\)/, ''), c.health ? el('span', { className: 'badge dkh ' + c.health, textContent: c.health }) : null),
         el('td', { className: 'mono dkports', textContent: c.ports || '—' }),
-        el('td', { className: 'pcell' }, ...(run && st?.cpu != null ? num(st.cpu, st.cpu.toFixed(1) + '%') : [none])),
+        el('td', { className: 'pcell', title: run && st?.cpuCores != null ? `${st.cpuCores.toFixed(2)} CPUs in use${st.cpus ? ` of ${st.cpus}` : ''} (docker stats: ${(st.cpuCores * 100).toFixed(1)}%)` : '' }, ...(run && st?.cpu != null ? num(st.cpu, st.cpu.toFixed(1) + '%') : [none])),
         el('td', { className: 'pcell mem', title: st?.usage || '' }, ...(run && st?.mem != null ? num(st.mem, `${st.usage.split(' / ')[0]} · ${st.mem.toFixed(1)}%`) : [none.cloneNode(true)])),
         el('td', { className: 'r dkact' },
           iconBtn('≡ Logs', `Follow ${c.name}'s logs in a new terminal session`, () => dockTerm('logs', c), 'sm'),
@@ -4627,6 +4712,132 @@ async function openServer(s) {
     const ms = Number(q('.dkAuto').value);
     dk.timer = ms ? setInterval(() => { if (v.panel === 'docker' && !root.hidden) loadDocker(); }, ms) : null;
   };
+
+  // ---- Screens tab (feature 'screens'): the server's GNU screen sessions. Each one is entered in its own terminal session ----
+  const snOff = () => !featureOn('screens') || !!s.local;
+  v.paintScreensNav = () => { q('.navitem[data-panel="screens"]').hidden = q('.tscreens').hidden = snOff(); };
+  v.paintScreensNav();
+  const sn = { list: [], busy: false, err: '' };
+  // The terminal session that is inside this screen, if it is still there (not detached, shell still open).
+  // A screen just created here is known by name until a list gives its pid.
+  const snTab = c => sessions.find(x => x.screen && shellsById.has(x.t.id) && !x.t.leftScreen()
+    && (x.screen.pid ? x.screen.pid === c.pid : x.screen.name === c.name));
+  async function listScreens() {
+    const list = await api.screens.list(v.connId);
+    for (const c of list) { const x = snTab(c); if (x) x.screen = { pid: c.pid, name: c.name }; }
+    return (sn.list = list);
+  }
+  async function loadScreens() {
+    if (!v.connId || sn.busy) return;
+    sn.busy = true;
+    q('.snReload').disabled = true;
+    q('.snTime').textContent = 'listing…';
+    try {
+      await listScreens();
+      sn.err = '';
+      q('.snTime').textContent = 'listed ' + new Date().toLocaleTimeString();
+    } catch (err) {
+      sn.list = []; sn.err = cleanErr(err);
+      q('.snTime').textContent = '';
+    } finally {
+      sn.busy = false;
+      q('.snReload').disabled = false;
+    }
+    paintScreens();
+  }
+  function paintScreens() {
+    const n = sn.list.filter(c => c.state === 'attached').length;
+    q('.snsum').textContent = sn.list.length ? `${sn.list.length} screen${sn.list.length > 1 ? 's' : ''} · ${n} attached` : '';
+    q('.snmsg').textContent = sn.err || (sn.list.length ? '' : 'No screens on this server. A screen keeps its programs running after you disconnect: create one with ＋ New screen.');
+    q('.snmsg').classList.toggle('dkerr', !!sn.err);
+    q('.sntable').hidden = !sn.list.length;
+    q('.snRows').replaceChildren(...sn.list.map(c => {
+      const here = c.state === 'attached' && snTab(c), dead = c.state === 'dead';
+      return el('tr', { className: dead ? 'dkoff' : '', title: `screen -r ${c.id}` },
+        el('td', { className: 'pname' }, el('span', { className: 'dkdot ' + c.state }), el('b', { textContent: c.name }), el('span', { className: 'muted puser', textContent: `pid ${c.pid}` })),
+        el('td', {}, { attached: 'Attached', detached: 'Detached', dead: 'Dead' }[c.state], here ? el('span', { className: 'badge snhere', textContent: 'open here', title: here.title }) : null),
+        el('td', { className: 'mono', textContent: c.created || '—' }),
+        el('td', { className: 'r dkact' }, ...(dead
+          ? [iconBtn('Remove', `${c.name} ended unexpectedly: remove what is left of it (screen -wipe)`, () => snAction('wipe', c), 'sm')]
+          : [iconBtn(here ? '›_ Go to' : '›_ Enter', here ? `Show the terminal session that is in ${c.name}` : `Enter ${c.name} in a new terminal session${c.state === 'attached' ? ' (whoever is in it stays connected)' : ''}`, () => enterScreen(c), 'sm'),
+            c.state === 'attached' ? iconBtn('⏏ Detach', `Disconnect every terminal from ${c.name}. Its programs keep running.`, () => snAction('detach', c), 'sm') : null,
+            iconBtn('✎ Rename', `Rename ${c.name}`, () => renameScreen(c), 'sm'),
+            iconBtn('✕ End', `End ${c.name} and the programs in it`, () => endScreen(c), 'sm')].filter(Boolean))));
+    }));
+  }
+  async function snAction(action, c, name) {
+    try { await api.screens.action(v.connId, action, c.id, name); return true; }
+    catch (err) { toast(`${c.name}: ${cleanErr(err)}`, true); return false; }
+    finally { loadScreens(); }
+  }
+  // Type a screen command into a terminal session of its own, named after the screen.
+  async function screenTerm(cmd, screen) {
+    // Entering it again: use the session it was left from, if nothing was typed there since.
+    const old = sessions.find(x => x.screen?.pid && x.screen.pid === screen.pid && shellsById.has(x.t.id) && x.t.backFromScreen());
+    if (old) activateSession(old);
+    const sess = old || newSession(); // before pickPanel, so it doesn't open an empty session of its own
+    if (!sess) return;
+    sess.screen = screen;
+    setSessTitle(sess, `❐ ${screen.name}`);
+    pickPanel('term');
+    await sess.t.run(cmd + '\r');
+    sess.t.term.focus();
+  }
+  const setSessTitle = (sess, title) => { sess.title = title; const e = sess.tabEl.querySelector('.ttitle'); if (e) e.textContent = title; };
+  function enterScreen(c) {
+    const sess = c.state === 'attached' && snTab(c);
+    if (sess) { pickPanel('term'); return activateSession(sess); }
+    let cmd;
+    try { cmd = screenAttachCmd(c); } catch (e) { return toast(cleanErr(e), true); }
+    return screenTerm(cmd, { pid: c.pid, name: c.name });
+  }
+  // Asks for a screen name; says what is wrong with it while typing. '' = cancelled.
+  async function askScreenName({ title, ok, hint, value = '', taken }) {
+    const okBtn = $('#actDlg .actOk'), msg = el('p', { className: 'hint snerr' });
+    const inp = el('input', { value, placeholder: 'Screen name, e.g. backup', maxLength: 60, spellcheck: false,
+      onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); okBtn.click(); } } }); // Enter would press Cancel, the form's first button
+    const check = () => { const e = screenNameError(inp.value.trim(), taken); okBtn.disabled = !!e || inp.value.trim() === value; msg.textContent = inp.value.trim() ? e : ''; };
+    inp.oninput = check;
+    const done = ask({ title, ok, body: [el('p', { className: 'hint', textContent: hint }), inp, msg] });
+    check();
+    inp.focus(); inp.select();
+    return (await done) ? inp.value.trim() : '';
+  }
+  async function newScreen() {
+    if (!v.connId) return;
+    let list;
+    try { list = await listScreens(); } catch (err) { return toast(`${s.name}: ${cleanErr(err)}`, true); } // not installed, Windows…
+    const name = await askScreenName({ title: 'New screen', ok: 'Create and enter', taken: list.map(c => c.name),
+      hint: `Creates a screen on ${s.name} and enters it. Its programs keep running when you detach (Ctrl+A, then D), close the tab or disconnect.` });
+    if (name) screenTerm(screenNewCmd(name), { name });
+  }
+  async function renameScreen(c) {
+    const name = await askScreenName({ title: `Rename ${c.name}`, ok: 'Rename', value: c.name, hint: 'The programs in it are not affected.', taken: sn.list.filter(x => x !== c).map(x => x.name) });
+    if (!name) return;
+    const sess = snTab(c);
+    if (await snAction('rename', c, name) && sess) { if (sess.title === `❐ ${c.name}`) setSessTitle(sess, `❐ ${name}`); }
+  }
+  async function endScreen(c) {
+    if (await ask({ title: `Are you sure you want to end ${c.name}?`, ok: 'Yes, end it', danger: true,
+      body: [el('p', { className: 'hint', textContent: 'Every program running in this screen is stopped. To leave it running, detach instead.' })] })) snAction('quit', c);
+  }
+  // Terminal tab → ❐ Screens ▾: switch between the screens without leaving the terminal.
+  q('.tscreens').onclick = async () => {
+    if (!v.connId) return;
+    let list;
+    try { list = (await listScreens()).filter(c => c.state !== 'dead'); } catch (err) { return toast(`${s.name}: ${cleanErr(err)}`, true); }
+    const pick = await api.menu([
+      ...list.map(c => ({ id: 's:' + c.id, label: `${c.name}  (${c.state === 'attached' ? (snTab(c) ? (snTab(c) === active ? 'current' : 'open here') : 'attached elsewhere') : 'detached'})` })),
+      ...(list.length ? [{ sep: true }] : []),
+      { id: 'new', label: 'New screen…' },
+      { id: 'manage', label: 'Manage screens…' },
+    ]);
+    if (pick === 'new') newScreen();
+    else if (pick === 'manage') pickPanel('screens');
+    else if (pick) enterScreen(list.find(c => 's:' + c.id === pick));
+  };
+  q('.snNew').onclick = newScreen;
+  q('.snReload').onclick = loadScreens;
 
   v.onShow = () => { requestAnimationFrame(syncHist); if (v.panel === 'term') active?.t.term.focus(); };
   v.disconnected = msg => {
@@ -4771,7 +4982,7 @@ loadAcct().then(refreshServers).then(() => {
   try { ids = JSON.parse(localStorage.getItem('openTabs')) || []; } catch { /* nothing to reopen */ }
   for (const sid of ids) {
     const s = sid === LOCAL ? LOCAL_SERVER : servers.find(x => x.id === sid);
-    if (s) openServer(s);
+    if (s) openServer(s, { place: false });
   }
   pruneTabGroups();
   show('home');
@@ -4942,7 +5153,7 @@ function renderEnvPage() {
     dropZone(row, e.id, '');
     col2.push(row);
   }
-  const list = (g == null ? [] : inGroup(g)).filter(x => !q || has(e.name) || has(g) || srvMatch(x)).sort((a, b) => b.starred - a.starred || a.name.localeCompare(b.name));
+  const list = arrangeServers((g == null ? [] : inGroup(g)).filter(x => !q || has(e.name) || has(g) || srvMatch(x)).sort(byStarName));
   const gname = g === UNG ? 'Ungrouped' : g;
   const grid = envUi.view === 'grid';
   const shown = ENV_LIST_FIELDS.filter(f => envFields.has('list', f[0])), cells = [1, ...ENV_GRID_FIELDS.filter(f => envFields.has('grid', f[0])).map(f => f[2])].sort((a, b) => a - b);
@@ -4957,7 +5168,8 @@ function renderEnvPage() {
         acts(muteBtn([x.id], x.name), iconBtn('✎', canEdit(x) ? 'Edit' : 'Your login for this team server', () => editServer(x)),
           iconBtn('▶', 'Connect', () => connectServer(x)))], null, `${x.name} (${x.host}): double-click to connect`);
       row.ondblclick = () => (views.has(x.id) ? show(x.id) : openInBackground(x));
-      if (canEdit(x) && !x.team) drag(row, { srv: x });
+      drag(row, { srv: x });
+      serverDrop(row, x);
       row.style.gridTemplateColumns = tpl;
       return row;
     })];
@@ -5054,6 +5266,7 @@ paintAcct();
 const FEATURES = [
   { id: 'envs', label: 'Environments page', desc: 'Side menu → Environments: manage environments, groups and servers.', on: true },
   { id: 'docker', label: 'Docker', desc: 'Server page → Docker: the server\'s containers, their CPU / memory, logs and a shell.', on: true },
+  { id: 'screens', label: 'Screens', desc: 'Server page → Screens: list, create, enter, rename and end GNU screen sessions.', on: true },
   { id: 'apps', label: 'Applications', desc: 'Define applications, bind to servers, health checks, app logs & alerts', on: false },
 ];
 const flagState = () => { try { return JSON.parse(localStorage.getItem('featureFlags')) || {}; } catch { return {}; } };
@@ -5074,6 +5287,7 @@ function applyFeatures() {
   api.apps?.setEnabled(featureOn('apps'));
   for (const v of views.values()) { const b = v.root.querySelector('.navitem[data-panel="sapps"]'); if (b) b.hidden = !featureOn('apps') || !!v.server.local; }
   for (const v of views.values()) { const b = v.root.querySelector('.navitem[data-panel="docker"]'); if (b) b.hidden = !featureOn('docker') || !!v.server.local; }
+  for (const v of views.values()) v.paintScreensNav?.();
 }
 function renderFlags() {
   $('#flagsList').replaceChildren(...FEATURES.map(f => {

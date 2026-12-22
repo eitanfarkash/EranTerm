@@ -2,8 +2,8 @@
 // per line with --format "{{json .}}"; double quotes so the same command works in sh, cmd.exe and PowerShell.
 const PS_CMD = 'docker ps -a --format "{{json .}}"';
 const STATS_CMD = 'docker stats --no-stream --format "{{json .}}"';
-// Non-interactive SSH shells often miss the usual install dirs (macOS Docker Desktop, Homebrew).
-const UNIX_PATH = 'PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"; ';
+// Non-interactive SSH shells often miss the usual install dirs (macOS Docker Desktop, Homebrew, snap).
+const UNIX_PATH = 'PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/snap/bin:/usr/sbin:/sbin"; '; // snap installs docker in /snap/bin
 const dockerCmd = (cmd, win) => (win ? cmd : UNIX_PATH + cmd);
 
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/; // docker's own rule for container names
@@ -35,11 +35,18 @@ function parsePs(out) {
 }
 
 // Keyed by container name. cpu / mem are numbers (percent); usage, net, block are docker's own text.
-function parseStats(out) {
-  const res = {};
+// docker stats gives CPU like top: 100% is one full CPU, so a busy container on 8 CPUs shows up to 800%. With the
+// server's CPU count, cpu is the share of the whole server (0-100) and cpuCores the CPUs in use (1.5 = 150% raw).
+function parseStats(out, cpus) {
+  const res = {}, n = Number(cpus) > 0 ? Number(cpus) : 0;
+  const pct = v => { const x = parseFloat(String(v || '').replace('%', '')); return Number.isFinite(x) ? x : null; };
   for (const s of jsonLines(out)) {
-    const pct = v => { const n = parseFloat(String(v || '').replace('%', '')); return Number.isFinite(n) ? n : null; };
-    res[String(s.Name || s.Container || '')] = { cpu: pct(s.CPUPerc), mem: pct(s.MemPerc), usage: String(s.MemUsage || ''), net: String(s.NetIO || ''), block: String(s.BlockIO || ''), pids: String(s.PIDs || '') };
+    if (!s || typeof s !== 'object') continue;
+    const raw = pct(s.CPUPerc);
+    res[String(s.Name || s.Container || '')] = {
+      cpu: raw == null ? null : n ? Math.min(100, raw / n) : raw, cpuCores: raw == null ? null : raw / 100, cpus: n || null,
+      mem: pct(s.MemPerc), usage: String(s.MemUsage || ''), net: String(s.NetIO || ''), block: String(s.BlockIO || ''), pids: String(s.PIDs || ''),
+    };
   }
   return res;
 }
@@ -47,11 +54,15 @@ function parseStats(out) {
 // What went wrong, in words. needsRoot: the login user may not talk to the Docker socket (try sudo).
 function dockerErr(msg) {
   const m = String(msg || '');
-  if (/permission denied.*docker|docker\.sock.*permission denied/is.test(m)) return { needsRoot: true, text: 'This user may not use Docker (add it to the "docker" group, or save its password so EranTerm can use sudo).' };
+  if (/permission denied.*docker|docker\.sock.*permission denied|docker: permission denied/is.test(m)) return { needsRoot: true, text: 'This user may not use Docker (add it to the "docker" group, or save its password so EranTerm can use sudo).' };
   if (/docker: (command )?not found|not recognized as|command not found: docker|No such file or directory.*docker/i.test(m)) return { notInstalled: true, text: 'Docker is not installed on this server.' };
-  if (/Cannot connect to the Docker daemon|daemon (is not )?running|error during connect/i.test(m)) return { text: 'Docker is installed, but its daemon is not running.' };
+  if (/Cannot connect to the Docker daemon|daemon (is not )?running|error during connect/i.test(m)) return { daemonDown: true, text: 'Docker is installed, but its daemon is not running.' };
   return { text: m.trim() || 'Docker command failed.' };
 }
+// Docker failed for the login user, then with sudo too: which error to show. When sudo itself couldn't start (no
+// password saved, not a sudoer, no sudo) the first error says more, unless it was about permissions: then sudo's does.
+const SUDO_UNAVAILABLE = /needs root|sudo rejected|sudo asks for a password|not in the sudoers|is not allowed to execute|may not run sudo|sudo: (command )?not found|sudo: not found/i;
+const sudoFailure = (plain, viaSudo) => (SUDO_UNAVAILABLE.test(viaSudo) && !dockerErr(plain).needsRoot ? plain : viaSudo);
 
 // Container actions run over SSH (no terminal). Same name check: the name goes on a command line.
 const ACTIONS = ['restart'];
@@ -70,4 +81,4 @@ function termCmd(kind, name, sudo = false) {
   throw new Error(`Unknown action: ${kind}`);
 }
 
-if (typeof module !== 'undefined') module.exports = { PS_CMD, STATS_CMD, dockerCmd, parsePs, parseStats, shortPorts, dockerErr, termCmd, actionCmd };
+if (typeof module !== 'undefined') module.exports = { PS_CMD, STATS_CMD, dockerCmd, parsePs, parseStats, shortPorts, dockerErr, sudoFailure, termCmd, actionCmd };

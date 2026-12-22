@@ -10,10 +10,11 @@ const zlib = require('node:zlib');
 const { StringDecoder } = require('node:string_decoder');
 const util = require('node:util');
 const { METRICS_CMD, parseMetrics, TOP_CMD, parseTop } = require('./metrics');
-const { killCmd, DROP_CACHES_CMD, SCAN_CMD, parseScan, cleanCmd } = require('./maint');
+const { killCmd, DROP_CACHES_CMD, SCAN_CMD, parseScan, cleanCmd, execPty, SUDO_MARK } = require('./maint');
 const winlogs = require('./winlogs');
 const { invCmd, parseInv, svcCmd, winKillCmd } = require('./inventory');
 const docker = require('./docker');
+const screens = require('./screens');
 const { shq, buildRdp, remoteDir, AI_PROVIDERS, validModel, normModel, parseCliModels, buildAiRequest, parseAiResponse, buildModelsRequest, parseModels, hostKeyDecision, fmtSize } = require('./util');
 const { runDeployment, toSteps } = require('./deploy');
 const cloud = require('./cloud');
@@ -60,7 +61,8 @@ const enc = s => safeStorage.encryptString(s).toString('base64');
 const dec = s => safeStorage.decryptString(Buffer.from(s, 'base64'));
 
 let win;
-const send = (...a) => win?.webContents.send(...a);
+// The window can be gone while SSH sockets etc. still close (on quit): then there is no one to tell.
+const send = (...a) => { if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(...a); };
 const conns = new Map();  // connId -> { conn, serverId, uname, sftp, err }
 const shells = new Map(); // shellId -> stream
 const tails = new Map();  // tailId -> stream
@@ -1163,7 +1165,8 @@ const execInput = (conn, cmd, input) => new Promise((resolve, reject) => {
   });
 });
 // Root without asking: already root → plain; passwordless sudo → sudo -n; else the saved password goes to
-// sudo on stdin (never on the command line, never logged).
+// sudo on stdin (never on the command line, never logged). sudo that wants a terminal (requiretty) gets one.
+const NEEDS_ROOT_MSG = 'This needs root. Allow passwordless sudo for this user, or save the user\'s password on the server so EranTerm can enter it.';
 async function sudoExec(connId, cmd) {
   const c = getConn(connId);
   const script = `sh -c ${shq(cmd)}`;
@@ -1171,11 +1174,13 @@ async function sudoExec(connId, cmd) {
   try {
     return await exec(c.conn, `sudo -n ${script}`, true);
   } catch (err) {
-    if (!/password is required|a terminal is required|askpass|interactive authentication is required/i.test(err.message)) throw err; // last one: sudo-rs (Ubuntu 25.10+)
     const s = withCreds(servers().find(x => x.id === c.serverId));
-    if (!s?.passwordEnc) {
-      throw new Error('This needs root. Allow passwordless sudo for this user, or save the user\'s password on the server so EranTerm can enter it.');
+    if (/must have a tty|requiretty/i.test(err.message)) { // "sudo: sorry, you must have a tty to run sudo"
+      return execPty(c.conn, `sudo -p '${SUDO_MARK}' ${script}`, s?.passwordEnc ? dec(s.passwordEnc) : null)
+        .catch(e => { throw e.needsPassword ? new Error(NEEDS_ROOT_MSG) : e; });
     }
+    if (!/password is required|a terminal is required|askpass|interactive authentication is required/i.test(err.message)) throw err; // last one: sudo-rs (Ubuntu 25.10+)
+    if (!s?.passwordEnc) throw new Error(NEEDS_ROOT_MSG);
     return execInput(c.conn, `sudo -S -p '' ${script}`, dec(s.passwordEnc) + '\n')
       .catch(e => { throw new Error(/incorrect password|try again/i.test(e.message) ? 'sudo rejected the saved password.' : e.message); });
   }
@@ -1190,16 +1195,18 @@ ipcMain.handle('ssh:kill', async (_e, connId, pid, force) => {
     await sudoExec(connId, cmd);
   }
 });
-// Docker tab: containers and their CPU / memory. A user outside the "docker" group can't reach the socket: retry with
-// sudo (sudoExec: passwordless or the saved password). sudo: true tells the renderer to type sudo in Logs / Shell too.
+// Docker tab: containers and their CPU / memory. Whatever stops the login user (no access to the socket, a docker
+// binary only root may run, docker only on root's PATH) gets one retry with sudo (sudoExec: passwordless or the saved
+// password). sudo: true tells the renderer to type sudo in Logs / Shell too.
 async function dockerRun(connId, cmd, sudo) {
   const win = await isWin(connId), full = docker.dockerCmd(cmd, win);
   const fail = e => { const d = docker.dockerErr(e.message); throw Object.assign(new Error(d.text), d); };
   if (sudo && !win) return { out: await sudoExec(connId, full).catch(fail), sudo: true };
   try { return { out: await exec(getConn(connId).conn, full, true), sudo: false }; }
   catch (e) {
-    if (win || !docker.dockerErr(e.message).needsRoot) fail(e);
-    return { out: await sudoExec(connId, full).catch(fail), sudo: true };
+    if (win || docker.dockerErr(e.message).daemonDown) fail(e);
+    try { return { out: await sudoExec(connId, full), sudo: true }; }
+    catch (e2) { fail(new Error(docker.sudoFailure(e.message, e2.message))); }
   }
 }
 ipcMain.handle('docker:list', async (_e, connId) => {
@@ -1207,12 +1214,24 @@ ipcMain.handle('docker:list', async (_e, connId) => {
   return { containers: docker.parsePs(r.out), sudo: r.sudo };
 });
 ipcMain.handle('docker:action', async (_e, connId, action, name, sudo) => { await dockerRun(connId, docker.actionCmd(action, String(name)), !!sudo); });
-ipcMain.handle('docker:stats', async (_e, connId, sudo) => docker.parseStats((await dockerRun(connId, docker.STATS_CMD, !!sudo)).out));
+// The CPUs docker stats counts in: side by side, it turns docker's per-CPU percent into a share of the server (without it, raw percent).
+const DOCKER_CPUS_CMD = 'docker info --format "{{.NCPU}}"';
+ipcMain.handle('docker:stats', async (_e, connId, sudo) => {
+  const [st, cpus] = await Promise.all([dockerRun(connId, docker.STATS_CMD, !!sudo), dockerRun(connId, DOCKER_CPUS_CMD, !!sudo).catch(() => null)]);
+  return docker.parseStats(st.out, parseInt(cpus?.out, 10));
+});
 ipcMain.handle('maint:dropCaches', (_e, connId) => sudoExec(connId, DROP_CACHES_CMD));
 // Scan with root if possible (sizes under /var/log need it); fall back to what the user can see.
 ipcMain.handle('maint:scanDisk', async (_e, connId) =>
   parseScan(await sudoExec(connId, SCAN_CMD).catch(() => exec(getConn(connId).conn, SCAN_CMD))));
 ipcMain.handle('maint:cleanDisk', (_e, connId, ids) => sudoExec(connId, cleanCmd(Array.isArray(ids) ? ids.map(String) : [])));
+// Screens tab: the login user's GNU screen sessions. Creating and entering one happens in a terminal (renderer).
+async function screenRun(connId, cmd) {
+  if (await isWin(connId)) throw new Error('GNU screen is not available on Windows servers.');
+  return exec(getConn(connId).conn, cmd, true);
+}
+ipcMain.handle('screens:list', async (_e, connId) => screens.parseScreens(await screenRun(connId, screens.SCREEN_LS_CMD)));
+ipcMain.handle('screens:action', async (_e, connId, action, id, name) => { await screenRun(connId, screens.screenActionCmd(action, String(id), name)); });
 // Muted servers: no OS notifications (availability changes, metric alerts). Kept apart from servers.json so team servers can be muted per person.
 ipcMain.handle('mute:list', () => readJson('muted.json', []));
 ipcMain.handle('mute:set', (_e, ids, on) => {
