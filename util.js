@@ -260,7 +260,39 @@ function screenCmd(text, withPrompt = false) {
   return /^(?:sudo\s+(?:-\S+(?:\s+[^-\s]\S*)?\s+)*)?(?:\S*\/)?screen(?:\s|$)/.test(cmd.trim());
 }
 
+// Localhost terminal history, newest first: [{ c: command, t: last used (ms) }]. Kept by number of commands or by days.
+const LOCAL_HIST_MAX = 10000; // also the ceiling when kept by days
+const clampInt = (v, max, def) => Math.min(max, Math.max(1, Math.floor(Number(v)) || def));
+const histPolicy = (p = {}) => ({ by: p?.by === 'days' ? 'days' : 'count', count: clampInt(p?.count, LOCAL_HIST_MAX, 500), days: clampInt(p?.days, 3650, 30) });
+function pruneHist(list, policy, now = Date.now()) {
+  const p = histPolicy(policy);
+  const l = list.map(x => (typeof x === 'string' ? { c: x, t: now } : x)); // entries saved before times were kept
+  return p.by === 'days' ? l.filter(x => x.t > now - p.days * 864e5).slice(0, LOCAL_HIST_MAX) : l.slice(0, p.count);
+}
+
+// Nested groups. parents: { group: the group it is in }; a group without an entry is at the top.
+// cleanParents drops the pairs ok(group, parent) refuses and those that would close a loop; the others expect its result.
+function cleanParents(parents, ok = () => true) {
+  const out = {};
+  for (const [g, p] of Object.entries(parents || {})) {
+    let up = p;
+    while (up && up !== g) up = out[up];
+    if (p && !up && ok(g, p)) out[g] = p;
+  }
+  return out;
+}
+const groupPath = (g, parents) => (parents[g] ? [...groupPath(parents[g], parents), parents[g]] : []); // the groups above it, top first
+const subGroups = (g, parents) => Object.keys(parents).filter(k => parents[k] === g).sort((a, b) => a.localeCompare(b));
+const groupsUnder = (g, parents) => [g, ...subGroups(g, parents).flatMap(k => groupsUnder(k, parents))]; // the group and all its subgroups
+// names in tree order (each group followed by its subgroups); the groups above them are added when missing.
+const groupTree = (names, parents) => {
+  const all = new Set(names.flatMap(n => [...groupPath(n, parents), n]));
+  return [...all].filter(n => !parents[n]).sort((a, b) => a.localeCompare(b)).flatMap(n => groupsUnder(n, parents)).filter(n => all.has(n));
+};
+
 if (typeof module !== 'undefined') module.exports = {
+  cleanParents, groupPath, groupsUnder, groupTree,
+  histPolicy, pruneHist,
   screenCmd, wordSteps, parseVars, varsText, fillVars, scriptKeys, fmtSize,
   shq, plainText, logLevel, parseLogTime, logRowVisible, fileKind, buildRdp, remoteDir,
   AI_PROVIDERS, validModel, normModel, parseCliModels, buildAiRequest, parseAiResponse, buildModelsRequest, parseModels, hostKeyDecision,

@@ -176,7 +176,12 @@ dialog#scriptDlg { width: 560px; }
 
 /* logs */
 .logsrc { width: 270px; flex: none; display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); padding: 0 10px 10px; }
-.logsrc h6 { margin: 12px 2px 0; }
+.logsrc h6 { margin: 0 2px; }
+.lsrchead { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; }
+.lsrchead button, .lsrcShow { font-size: 17px; line-height: 1; }
+body.noLogSrc .logsrc, body:not(.noLogSrc) .lsrcShow { display: none; }
+.llivetag { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 10px; font-size: 11px; font-weight: 600; color: var(--accent); background: var(--accent-dim); white-space: nowrap; }
+.llivetag .ti { width: 14px; height: 14px; }
 .llist { list-style: none; margin: 0; padding: 0; flex: 1; overflow: auto; }
 .llist li { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px; border-radius: 6px; cursor: pointer; color: var(--muted); }
 .llist li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -190,12 +195,15 @@ dialog#scriptDlg { width: 560px; }
 .lname { font-size: 13px; }
 /* two-line log header: title + path, then compact filters/actions */
 .lhead { display: flex; flex-direction: column; gap: 6px; padding-bottom: 8px; }
-.lline1 { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.lline1 { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .lline1 .lpath { color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lline1 .lcopy { padding: 0 4px; font-size: 12px; }
 .lline2 { display: flex; align-items: center; gap: 6px; row-gap: 5px; flex-wrap: wrap; font-size: 11px; min-width: 0; }
 .lline2 select, .lline2 input, .lline2 button { font-size: 11px; padding: 3px 7px; }
 .lline2 button.icon { padding: 3px 6px; font-size: 13px; }
+.lacts button.icon { width: 32px; height: 30px; padding: 0; font-size: 19px; line-height: 1; display: inline-flex; align-items: center; justify-content: center; }
+.lacts button.icon .ti { width: 20px; height: 20px; }
+.lwrap.on { color: var(--accent); border-color: var(--accent); }
 .lline2 .lsearch { width: 150px; min-width: 0; }
 .lacts { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; } /* stays right-aligned, wraps as a unit */
 .lline1 .lstat { margin-left: auto; font-family: Menlo, monospace; font-size: 11px; white-space: nowrap; }
@@ -239,12 +247,17 @@ body.resizing .side { transition: none; }
 body.folded .side::after { display: none; }
 .brand .g { color: var(--accent); }
 .navitem i { font-style: normal; width: 20px; text-align: center; flex: none; }
+.side .navitem:not(.tgrp, .tsrv) > i { width: 28px; font-size: 20px; line-height: 22px; white-space: nowrap; }
 .navitem .lbl { white-space: nowrap; overflow: hidden; }
 .fold { position: absolute; top: 50%; right: -12px; transform: translateY(-50%); width: 24px; height: 24px; padding: 0; border-radius: 50%; font-size: 14px; line-height: 1; color: var(--muted); background: var(--panel2); }
 .fold:hover { color: var(--accent); border-color: var(--accent); }
 body.folded .side { width: 58px; padding-left: 6px; padding-right: 6px; }
 body.folded .side .lbl { display: none; }
 body.folded .navitem { justify-content: center; padding-left: 0; padding-right: 0; }
+body.folded .side .navitem > i { width: auto; font-size: 23px; line-height: 26px; }
+/* ≡ and ◔ are drawn small in the font */
+.side .navitem:is([data-panel="logs"], [data-panel="stats"]) > i { font-size: 27px; }
+body.folded .side .navitem:is([data-panel="logs"], [data-panel="stats"]) > i { font-size: 31px; }
 body.folded .fold { transform: translateY(-50%) rotate(180deg); }
 
 /* ---------- server types ---------- */
@@ -877,7 +890,7 @@ body.dhist-open .dhist { display: flex; }
 /* environments: switcher, dialog */
 .envbar { display: flex; gap: 4px; margin: 10px 0 2px; }
 .envbar select { flex: 1; min-width: 0; background: var(--panel2); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 6px; }
-.envbar button { padding: 0 8px; }
+.envbar button { padding: 0 5px; display: inline-flex; align-items: center; }
 dialog#envDlg { width: 480px; }
 .envgroups { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
 .envgrp { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
@@ -1026,8 +1039,9 @@ kbd { font: 12px/1 ui-monospace, Menlo, monospace; padding: 3px 7px; border: 1px
 /* side menu: All Servers tree */
 .navtree { display: flex; flex-direction: column; gap: 1px; margin: 2px 0 4px; }
 .navtree .navitem { height: 28px; font-size: 12.5px; }
-.navtree .tgrp { padding-left: 22px; }
-.navtree .tsrv { padding-left: 44px; gap: 8px; }
+/* --d: how deep the group is nested (0 = top) */
+.navtree .tgrp { padding-left: calc(22px + var(--d, 0) * 14px); }
+.navtree .tsrv { padding-left: calc(44px + var(--d, 0) * 14px); gap: 8px; }
 .tcaret { display: inline-block; width: 14px; text-align: center; font-size: 10px; opacity: .7; cursor: pointer; flex: none; }
 .tcaret:hover { opacity: 1; }
 #navCaret { margin-left: 4px; }
@@ -1183,7 +1197,7 @@ body.vresizing { cursor: row-resize; user-select: none; }
 .mutebtn.sm svg { width: 15px; height: 15px; }
 .mutebtn { cursor: pointer; }
 .mutebtn.muted { color: var(--error); }
-.grprow .grpmute { margin-left: 8px; margin-right: 76px; flex: none; }
+.grprow .grpmute { margin-left: 8px; margin-right: 106px; flex: none; }
 .navtree .navitem .mutebtn { margin-left: auto; }
 .navtree .navitem .mutebtn.sm { margin-left: 4px; }
 .dchip .mutebtn { margin-left: 2px; }
@@ -1238,10 +1252,26 @@ body.vresizing { cursor: row-resize; user-select: none; }
 .vspacer { position: relative; min-width: 100%; }
 .vwin { position: absolute; top: 0; left: 0; min-width: 100%; }
 .vrow { display: flex; height: var(--rh, 19px); white-space: pre; padding: 0 10px; border-left: 2px solid transparent; }
+/* wrapped: rows get their computed height, so text must break exactly at the last column */
+.vlog.wrap { overflow-x: hidden; }
+.vlog.wrap .vwin { width: 100%; }
+.vlog.wrap .vrow { white-space: break-spaces; line-break: anywhere; overflow: hidden; }
+.vlog.wrap .vrow > :last-child { flex: 1; min-width: 0; }
+.vlog.wrap .vrow .ln { width: var(--lnw); }
+/* always-visible scrollbars: macOS hides them until you scroll */
+.vlog::-webkit-scrollbar { width: 11px; height: 11px; }
+.vlog::-webkit-scrollbar-thumb { background: var(--line2); border-radius: 6px; border: 2px solid transparent; background-clip: padding-box; }
+.vlog::-webkit-scrollbar-corner { background: transparent; }
+#actDlg:has(.lhlist) menu [value="cancel"] { display: none; } /* a list to pick from: Close is enough */
+.lhlist { max-height: 340px; overflow: auto; margin: 8px 0; }
+.lhlist button { display: flex; width: 100%; gap: 12px; align-items: baseline; justify-content: space-between; background: none; border-color: transparent; text-align: left; }
+.lhlist button:hover, .lhlist button:focus-visible { background: var(--panel2); }
+.lhlist code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lhlist small { flex: none; }
 .vrow .ln { color: var(--dimmer); min-width: 52px; flex: none; user-select: none; }
 .vrow.info { color: var(--info); border-left-color: #3ddc5f66; }
 .vrow.warn { color: var(--warn); border-left-color: var(--warn); background: #f0a33a0d; }
-.vrow.error { color: var(--error); border-left-color: var(--error); background: #f052520f; }
+.vrow.error { margin: 0; /* not the global .error margin: every row must be exactly --rh tall */ color: var(--error); border-left-color: var(--error); background: #f052520f; }
 .vrow.debug { color: var(--muted); }
 .vrow mark { background: #ffd33d; color: #000; border-radius: 2px; }
 .vrow.cur { background: #4fb3ff33; outline: 1px solid #4fb3ff88; outline-offset: -1px; }
@@ -1362,6 +1392,20 @@ button.icon:has(.tbi):hover { color: var(--accent); }
 .grid.tree.nested .srow td:first-child::before, .grid.tree.nested .srow td:first-child::after { left: 44px; }
 .grid.tree.nested .grprow td { padding-left: 30px; background-image: linear-gradient(var(--line2), var(--line2)); background-size: 1.5px 100%; background-position: 14px 0; background-repeat: no-repeat; }
 .grid.tree.nested .grprow td::before { content: ''; position: absolute; left: 14px; top: 50%; width: 14px; border-top: 1.5px solid var(--line2); }
+/* nested groups: each level (--d) is 24px to the right, with a guide line for every group above */
+.grid:not(.tree) .grprow.sub td { padding-left: calc(12px + var(--d) * 20px); }
+.grid.tree { --g0: 20px; } .grid.tree.nested { --g0: 44px; }
+.grid.tree .srow td:first-child, .grid.tree.nested .srow td:first-child { text-align: left; padding-left: calc(var(--g0) + 20px + var(--d, 0) * 24px); }
+.grid.tree .srow td:nth-child(2) > :first-child { margin-left: calc((var(--d, 0) - var(--dmax, 0)) * 24px); } /* the state column is as wide as the deepest row: bring the name back next to its dot */
+.grid.tree .srow td:first-child::before, .grid.tree .srow td:first-child::after,
+.grid.tree.nested .srow td:first-child::before, .grid.tree.nested .srow td:first-child::after { left: calc(var(--g0) + var(--d, 0) * 24px); }
+.grid.tree .grprow.sub td { padding-left: calc(var(--g0) + 10px + (var(--d) - 1) * 24px); }
+.grid.tree .grprow.sub td::before { content: ''; position: absolute; left: calc(var(--g0) + (var(--d) - 1) * 24px); top: 50%; width: 10px; border-top: 1.5px solid var(--line2); }
+.grid.tree .srow td:first-child, .grid.tree .grprow.sub td, .grid.tree.nested .srow td:first-child, .grid.tree.nested .grprow.sub td {
+  background-image: linear-gradient(var(--line2), var(--line2)), repeating-linear-gradient(to right, var(--line2) 0 1.5px, transparent 1.5px 24px);
+  background-size: 0 0, calc(var(--d, 0) * 24px) 100%; background-position: 14px 0, var(--g0) 0; background-repeat: no-repeat; }
+.grid.tree.nested .srow td:first-child, .grid.tree.nested .grprow.sub td { background-size: 1.5px 100%, calc(var(--d, 0) * 24px) 100%; }
+#bcastTree details details { margin-left: 16px; }
 /* environment rows */
 .envtr td { padding: 8px 12px; cursor: pointer; user-select: none; position: relative; background: color-mix(in srgb, var(--ec) 10%, var(--bg)); border-bottom: 1px solid var(--line); }
 .envtr:hover td { background: color-mix(in srgb, var(--ec) 18%, var(--bg)); }

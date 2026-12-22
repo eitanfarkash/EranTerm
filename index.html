@@ -20,7 +20,7 @@
         <button class="fold" title="Collapse / expand menu">‹</button>
         <div class="brand">E<span class="lbl">ran</span><span class="g lbl">Term</span></div>
         <button id="addBtn" class="primary wide" title="New connection">＋<span class="lbl"> New connection</span></button>
-        <div class="envbar lbl" title="Environment: its groups, servers and parameters"><select id="envSel" aria-label="Environment"></select><button id="envEditBtn" class="icon" type="button">⚙</button></div>
+        <div class="envbar lbl" title="Environment: its groups, servers and parameters"><select id="envSel" aria-label="Environment"></select><button id="envEditBtn" class="icon" type="button" aria-label="Environment settings"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button></div>
         <h6 class="lbl navsec" data-sec="workspace">Workspace</h6>
         <div class="navgrp" data-grp="workspace">
         <button class="navitem active" id="navAll" title="All Servers"><i>▤</i><span class="lbl">All Servers</span><span class="count lbl" id="navCount"></span><span class="tcaret" id="navCaret" role="button" title="Show groups and servers">▸</span></button>
@@ -348,6 +348,7 @@
             <span class="tstep"><button class="tprev" title="Previous match (Shift+Enter, ↑)" disabled>▲</button><button class="tnext" title="Next match (Enter, ↓)" disabled>▼</button></span>
             <input class="tsearch" type="search" placeholder="Terminal Search" title="Search the terminal (Cmd/Ctrl+F). Enter = next, Shift+Enter = previous, Esc = clear">
             <select class="tscope" title="Where to search"><option value="cur">Current Tab</option><option value="all">All Tabs</option></select>
+            <button class="thist" title="Commands you ran in localhost terminals" hidden>🕘 History</button>
             <button class="trec icon" title="Record this session: its text so far plus everything after, until you stop">⏺<small>Rec</small></button>
             <button class="tdownload icon" title="Download this session's text as a .txt file">⤓</button>
             <button class="tAiShow aiAsk" title="Show the Ask AI bar">✦ Ask AI</button>
@@ -410,7 +411,7 @@
 
         <div class="panel logs" hidden>
           <aside class="logsrc">
-            <h6>Log sources · <span class="lcount">0</span></h6>
+            <div class="lsrchead"><h6>Log sources · <span class="lcount">0</span></h6><button class="lsrcHide icon" title="Fold log sources" aria-label="Fold log sources">«</button></div>
             <input class="lfilter search" placeholder="Search log files…">
             <ul class="llist"></ul>
             <form class="ladd"><input class="mono" placeholder="/var/log/syslog" required><button class="primary">＋</button></form>
@@ -418,7 +419,9 @@
           <div class="lview">
             <div class="lhead">
               <div class="lline1">
+                <button class="lsrcShow icon" title="Show log sources" aria-label="Show log sources">»</button>
                 <b class="lname">Select a log source</b>
+                <span class="llivetag" title="Live mode: new lines appear as they are written" hidden><svg class="ti" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3 8l4 -16l3 8h4"/></svg>Live</span>
                 <span class="lpath mono"></span>
                 <button class="lcopy icon" title="Copy file path" hidden>⧉</button>
                 <span class="lstat muted"></span>
@@ -453,7 +456,8 @@
                 <span class="lacts">
                   <button class="laiBtn" title="Ask AI about the lines shown (after filters)">✦ Ask AI</button>
                   <button class="llive" title="Start / stop tailing">● Live</button>
-                  <button class="lrefresh icon" title="Reload">⟳</button>
+                  <button class="lwrap icon" title="Wrap long lines" aria-label="Wrap long lines" aria-pressed="false"><svg class="ti" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16"/><path d="M4 18h5"/><path d="M4 12h13a3 3 0 0 1 0 6h-4l2 -2m0 4l-2 -2"/></svg></button>
+                  <button class="lrefresh icon" title="Reload" aria-label="Reload"><svg class="ti" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4"/><path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4"/></svg></button>
                   <button class="lclear icon" title="Clear screen (the file is not changed; Live keeps adding new lines)">⌫</button>
                   <button class="ldl icon" title="Download full log file">⤓</button>
                   <button class="lsplit icon" data-split="right" title="Terminal at the right (click again to close)">◫</button>
@@ -658,6 +662,7 @@
       <label>Name <input name="name" required maxlength="100" autocomplete="off" placeholder="e.g. Production"></label>
       <div class="cfield"><span class="lt">Color</span> <span id="groupColors"></span></div>
       <label>Environment <select name="env"></select></label>
+      <label>Inside group <select name="parent"></select></label>
       <p id="groupInfo" class="muted"></p>
       <menu><button value="delete" class="gdel danger-btn" formnovalidate>Delete</button><span class="grow"></span><button value="cancel" formnovalidate>Cancel</button><button value="save" class="primary">Save</button></menu>
     </form>
@@ -756,6 +761,7 @@
       <nav class="stabs">
         <button type="button" data-tab="general">General</button>
         <button type="button" data-tab="appearance">Appearance</button>
+        <button type="button" data-tab="terminal">Terminal</button>
         <button type="button" data-tab="keys">Keyboard</button>
         <button type="button" data-tab="inventory">Inventory</button>
         <button type="button" data-tab="account">Account</button>
@@ -815,6 +821,15 @@
       <label><span class="lt">Refresh rate <span class="qhelp" tabindex="-1" data-tip="Automatic refresh runs only while Inventory is on screen. Each server page can change its own rate from the Inventory header. Short rates mostly suit Linux and macOS: Windows servers take a few seconds per section.">i</span></span>
         <select name="invRefresh"><option value="0">Manual</option><option value="10">Every 10 seconds</option><option value="30">Every 30 seconds</option><option value="60">Every minute</option><option value="300">Every 5 minutes</option></select>
       </label>
+      </section>
+      <section class="spane" data-pane="terminal" hidden>
+      <h4>Localhost history</h4>
+      <label><span class="lt">Keep by <span class="qhelp" tabindex="-1" data-tip="Commands you run in localhost terminals are saved on this computer only (never backed up to Google Drive). Open them with History in the localhost Terminal toolbar. Saving a smaller limit deletes the older commands.">i</span></span>
+        <select name="lhBy"><option value="count">Number of commands</option><option value="days">Days</option></select>
+      </label>
+      <label class="lhCount"><span class="lt">Keep the last</span> <span><input name="lhCount" type="number" min="1" max="10000" step="1" class="num"> commands</span></label>
+      <label class="lhDays"><span class="lt">Keep the last</span> <span><input name="lhDays" type="number" min="1" max="3650" step="1" class="num"> days</span></label>
+      <span class="modelrow"><button type="button" id="lhClear">Clear localhost history</button></span>
       </section>
       <section class="spane" data-pane="keys" hidden>
       <div id="keysBox"></div>

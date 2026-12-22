@@ -20,7 +20,7 @@ contextBridge.exposeInMainWorld('api', {
   },
   groups: {
     list: () => ipcRenderer.invoke('groups:list'),
-    save: (oldName, name, color, env) => ipcRenderer.invoke('groups:save', oldName, name, color, env),
+    save: (oldName, name, color, env, parent) => ipcRenderer.invoke('groups:save', oldName, name, color, env, parent),
     colors: () => ipcRenderer.invoke('groups:colors'),
     delete: name => ipcRenderer.invoke('groups:delete', name),
   },
@@ -42,7 +42,7 @@ contextBridge.exposeInMainWorld('api', {
     setRdpClient: c => ipcRenderer.invoke('settings:setRdpClient', c), // 'freerdp' | 'windowsapp'
   },
   envs: {
-    list: () => ipcRenderer.invoke('envs:list'), // { list: [{ id, key, name, color, shared, builtin, readOnly, vars }], groups: { name: envId } }
+    list: () => ipcRenderer.invoke('envs:list'), // { list: [{ id, key, name, color, shared, builtin, readOnly, vars }], groups: { name: envId }, parents: { name: parent group } }
     save: env => ipcRenderer.invoke('envs:save', env), // returns the id
     delete: id => ipcRenderer.invoke('envs:delete', id),
     yamlPick: () => ipcRenderer.invoke('envs:yamlPick'), // path, or '' when canceled

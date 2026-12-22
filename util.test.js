@@ -190,3 +190,22 @@ test('script variables: environment layer and {{envkey.name}}', () => {
 test('plainText: strips escapes, applies backspace and carriage return', () => {
   assert.strictEqual(plainText('\x1b]0;title\x07\x1b[1;32mok\x1b[0m\r\nab\x08c\r\n10%\r50%\rdone\n'), 'ok\nac\ndone\n');
 });
+
+test('nested groups: tree order, paths, and no loops', () => {
+  const { cleanParents, groupPath, groupsUnder, groupTree } = require('./util');
+  const p = cleanParents({ eu: 'prod', db: 'eu', us: 'prod', lost: 'gone', prod: 'db', me: 'me' }, (g, up) => up !== 'gone'); // prod -> db would close a loop
+  assert.deepStrictEqual(p, { eu: 'prod', db: 'eu', us: 'prod' });
+  assert.deepStrictEqual(groupPath('db', p), ['prod', 'eu']);
+  assert.deepStrictEqual(groupsUnder('prod', p), ['prod', 'eu', 'db', 'us']);
+  assert.deepStrictEqual(groupTree(['us', 'lab', 'db'], p), ['lab', 'prod', 'eu', 'db', 'us']); // prod and eu added: db is inside them
+});
+
+test('localhost history is kept by number of commands or by days; old plain entries are converted', () => {
+  const { pruneHist, histPolicy } = require('./util');
+  const now = 1e12, day = 864e5, list = [{ c: 'a', t: now }, { c: 'b', t: now - 2 * day }, { c: 'c', t: now - 9 * day }];
+  assert.deepStrictEqual(pruneHist(list, { by: 'count', count: 2 }, now).map(x => x.c), ['a', 'b']);
+  assert.deepStrictEqual(pruneHist(list, { by: 'days', days: 7, count: 1 }, now).map(x => x.c), ['a', 'b']);
+  assert.deepStrictEqual(pruneHist(['ls'], { by: 'days', days: 1 }, now), [{ c: 'ls', t: now }]);
+  assert.deepStrictEqual(histPolicy(null), { by: 'count', count: 500, days: 30 });
+  assert.strictEqual(histPolicy({ count: 1e9 }).count, 10000);
+});

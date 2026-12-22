@@ -1,4 +1,4 @@
-/* global api, el, $, iconBtn, toast, cleanErr, servers, envs, envOfServer, envIcon, groupOf, tintGroup, avMark, avail, tagsOf, groupNames, UNGROUPED */
+/* global api, el, $, iconBtn, toast, cleanErr, servers, envs, envOfServer, envIcon, groupOf, tintGroup, avMark, avail, tagsOf, groupNames, UNGROUPED, under, above, groupTree, subGroups, groupText */
 // Applications panel: Apps (bound to servers, with status), Types (templates), Families (groups).
 // Checks run in main (apps.js); this file edits applications.json and shows status from server.appInfo.
 // ponytail: no dirty tracking: each editor has Save / Cancel; the whole doc is saved on Save.
@@ -312,9 +312,10 @@ function initApplications(panel) {
     const st = avail[s.id]?.server;
     return ui.state === 'all' || (ui.state === 'up' ? st === 'up' : ui.state === 'down' ? st && st !== 'up' : !st);
   };
-  const srvHit = s => !ui.q || [s.name, s.host, s.username, s.group, s.details, ...tagsOf(s)].join(' ').toLowerCase().includes(ui.q);
+  const srvHit = s => !ui.q || [s.name, s.host, s.username, groupText(s), s.details, ...tagsOf(s)].join(' ').toLowerCase().includes(ui.q);
   const UNG = '\u0000';
   const grpOf = s => (s.group ? s.group : UNG);
+  const grpsOf = list => [...groupTree([...new Set(list.map(s => s.group).filter(Boolean))], envs.parents), ...(list.some(s => !s.group) ? [UNG] : [])]; // their groups in tree order
 
   function appsTab() {
     const appHit = a => !ui.q || [a.name, doc.families.find(f => f.id === a.familyId)?.name].join(' ').toLowerCase().includes(ui.q);
@@ -327,9 +328,9 @@ function initApplications(panel) {
     const envIds = envs.list.map(e => e.id).filter(id => mine.some(s => envOfServer(s) === id));
     if (!envIds.includes(ui.env)) ui.env = envIds[0] || null;
     const inEnv = mine.filter(s => envOfServer(s) === ui.env);
-    const grps = [...new Set(inEnv.map(grpOf))].sort((x, y) => (x === UNG) - (y === UNG) || x.localeCompare(y));
+    const grps = grpsOf(inEnv), inGrpOf = g => inEnv.filter(s => under(g).includes(grpOf(s))); // with its subgroups' servers
     if (!grps.includes(ui.group)) ui.group = grps[0] ?? null;
-    const inGrp = inEnv.filter(s => grpOf(s) === ui.group).sort((x, y) => x.name.localeCompare(y.name));
+    const inGrp = (ui.group == null ? [] : inGrpOf(ui.group)).sort((x, y) => x.name.localeCompare(y.name));
     const acts = (...b) => el('span', { className: 'iacts' }, ...b);
     const item = (cls, kids, onclick, title) => el('div', { className: 'it ' + cls, title: title || '', onclick }, ...kids);
     const drop = ids => a && setIds(a, ownIds(a).filter(id => !ids.includes(id))); // rule-matched servers stay (change the rules)
@@ -347,11 +348,13 @@ function initApplications(panel) {
         el('span', { className: 'g', textContent: `${envIcon(e)} ${e.name}` }), el('small', { className: 'cnt', textContent: String(ids.length) }),
         el('span', { className: 'chev', textContent: '›' }), acts(iconBtn('✕', `Remove the ${ids.length} servers in ${e.name} from ${a.name}`, () => drop(ids), 'icon danger'))],
       () => { ui.env = id; ui.group = null; render(); }); });
-    const col3 = grps.map(g => { const ids = inEnv.filter(s => grpOf(s) === g).map(s => s.id), name = g === UNG ? 'Ungrouped' : g;
-      return tintGroup(item('grpit' + (g === ui.group ? ' on' : '') + (g === UNG ? ' muted' : ''), [el('span', { className: 'gico', textContent: g === UNG ? '▢' : '▣' }),
+    const col3 = grps.map(g => { const ids = inGrpOf(g).map(s => s.id), name = g === UNG ? 'Ungrouped' : g;
+      const row = tintGroup(item('grpit' + (g === ui.group ? ' on' : '') + (g === UNG ? ' muted' : ''), [el('span', { className: 'gico', textContent: g === UNG ? '▢' : '▣' }),
         el('span', { className: 'g', textContent: name }), el('small', { className: 'cnt', textContent: String(ids.length) }), el('span', { className: 'chev', textContent: '›' }),
         acts(iconBtn('✕', `Remove the ${ids.length} servers in ${name} from ${a.name}`, () => drop(ids), 'icon danger'))],
-      () => { ui.group = g; render(); }), g === UNG ? '' : g); });
+      () => { ui.group = g; render(); }), g === UNG ? '' : g);
+      if (above(g).length) row.style.paddingLeft = `${8 + above(g).length * 18}px`;
+      return row; });
     const col4 = inGrp.map(s => item('srvit', [avMark(s.id, 'server'), el('span', { className: 'g', textContent: s.name }), el('small', { className: 'ip mono', textContent: s.host }),
       chip(a, s, true), ownIds(a).includes(s.id) ? acts(iconBtn('✕', `Remove ${s.name} from ${a.name}`, () => drop([s.id]), 'icon danger'))
         : el('small', { className: 'apps-auto', textContent: 'auto', title: 'Assigned by this set\'s rules: edit the set to change them' })]));
@@ -392,19 +395,18 @@ function initApplications(panel) {
     // tint(summary): colors the row like Broadcast's Add server list (group color / environment color).
     const det = (key, summary, kids, tint) => { const sm = el('summary', {}, ...summary); tint?.(sm); const d = el('details', { open: !!q || !folded.has(key) }, sm, ...kids);
       d.ontoggle = () => { if (!q) folded[d.open ? 'delete' : 'add'](key); }; return d; };
-    const hit = s => !q || [s.name, s.host, s.username, s.group, s.details, ...tagsOf(s)].join(' ').toLowerCase().includes(q);
+    const hit = s => !q || [s.name, s.host, s.username, groupText(s), s.details, ...tagsOf(s)].join(' ').toLowerCase().includes(q);
     const paint = () => {
       // Only the environment picked in the main Environments switcher (All = every one).
       const envNodes = envs.list.filter(e => curEnv === 'all' || e.id === curEnv).map(e => {
         const inE = ssh.filter(s => envOfServer(s) === e.id && hit(s));
         if (!inE.length) return null;
-        const gs = [...new Set(inE.map(grpOf))].sort((x, y) => (x === UNG) - (y === UNG) || x.localeCompare(y));
         const envTint = sm => { sm.classList.add('gc', 'genv'); if (e.color) sm.style.setProperty('--gc', e.color); else sm.classList.add('enone'); }; // no color: striped mark
-        return det('e:' + e.id, tri(inE.map(s => s.id), el('span', { textContent: `${envIcon(e)} ${e.name}` })), gs.map(g => {
-          const inG = inE.filter(s => grpOf(s) === g).sort((x, y) => x.name.localeCompare(y.name));
+        return det('e:' + e.id, tri(inE.map(s => s.id), el('span', { textContent: `${envIcon(e)} ${e.name}` })), grpsOf(inE).filter(g => !envs.parents[g]).map(function node(g) {
+          const inG = inE.filter(s => under(g).includes(grpOf(s))).sort((x, y) => x.name.localeCompare(y.name));
           return el('div', { className: 'apps-pgrp' }, det('g:' + e.id + g, tri(inG.map(s => s.id), el('span', { className: 'apps-gname', textContent: g === UNG ? 'Ungrouped' : g })),
-            inG.map(s => el('label', { className: 'bcitem row' }, el('input', { type: 'checkbox', checked: sel.has(s.id), onchange: ev => { sel[ev.target.checked ? 'add' : 'delete'](s.id); paint(); } }),
-              el('b', { textContent: s.name }), el('small', { className: 'mono', textContent: `${s.username || ''}@${s.host}` }))), sm => { tintGroup(sm, g === UNG ? '' : g); if (!sm.classList.contains('gc')) sm.classList.add('gc', 'gnone'); })); // no color: a neutral mark
+            [...subGroups(g, envs.parents).filter(k => inE.some(s => under(k).includes(grpOf(s)))).map(node), ...inG.filter(s => grpOf(s) === g).map(s => el('label', { className: 'bcitem row' }, el('input', { type: 'checkbox', checked: sel.has(s.id), onchange: ev => { sel[ev.target.checked ? 'add' : 'delete'](s.id); paint(); } }),
+              el('b', { textContent: s.name }), el('small', { className: 'mono', textContent: `${s.username || ''}@${s.host}` })))], sm => { tintGroup(sm, g === UNG ? '' : g); if (!sm.classList.contains('gc')) sm.classList.add('gc', 'gnone'); })); // no color: a neutral mark
         }), envTint);
       }).filter(Boolean);
       tree.replaceChildren(...(envNodes.length ? envNodes : [el('p', { className: 'muted', textContent: 'No matching servers.' })]));

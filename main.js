@@ -14,7 +14,7 @@ const { killCmd, DROP_CACHES_CMD, SCAN_CMD, parseScan, cleanCmd } = require('./m
 const winlogs = require('./winlogs');
 const { invCmd, parseInv, svcCmd, winKillCmd } = require('./inventory');
 const docker = require('./docker');
-const { shq, buildRdp, remoteDir, AI_PROVIDERS, validModel, normModel, parseCliModels, buildAiRequest, parseAiResponse, buildModelsRequest, parseModels, hostKeyDecision, fmtSize } = require('./util');
+const { shq, buildRdp, remoteDir, AI_PROVIDERS, validModel, normModel, parseCliModels, buildAiRequest, parseAiResponse, buildModelsRequest, parseModels, hostKeyDecision, fmtSize, cleanParents, groupPath, groupsUnder } = require('./util');
 const { runDeployment, toSteps } = require('./deploy');
 const cloud = require('./cloud');
 const apps = require('./apps');
@@ -194,7 +194,7 @@ const AUDIT = {
   'servers:setAlerts': id => ({ action: 'server.alerts', target: srvName(id) }),
   'users:save': u => ({ action: `user.${verb(users(), u.id)}`, target: u.label || u.username, detail: u.clearPassword ? 'password removed' : u.password ? 'password set' : '' }),
   'users:delete': id => ({ action: 'user.delete', target: users().find(x => x.id === id)?.label || id }),
-  'groups:save': (old, name, color) => ({ action: old ? 'group.modify' : 'group.create', target: name, detail: [old && old !== name ? `renamed from ${old}` : '', color ? `color ${color}` : ''].filter(Boolean).join(' · ') }),
+  'groups:save': (old, name, color, _env, parent) => ({ action: old ? 'group.modify' : 'group.create', target: name, detail: [old && old !== name ? `renamed from ${old}` : '', color ? `color ${color}` : '', parent ? `in group ${parent}` : ''].filter(Boolean).join(' · ') }),
   'groups:delete': name => ({ action: 'group.delete', target: name }),
   'envs:save': e => ({ action: `env.${e.id ? 'modify' : 'create'}`, target: e.name || e.id, detail: `${Object.keys(e.vars || {}).length} parameters` }),
   'envs:yamlImport': p => ({ action: 'env.create', target: p?.env, detail: `from a cluster YAML · ${(p?.servers || []).length} servers` }),
@@ -604,7 +604,7 @@ ipcMain.handle('servers:save', async (_e, s) => {
     // named by IP for now: the hostname replaces it once known
   };
   if (rec.team && isTeamAdmin()) await teamPut('server', rec.id, cloud.splitServer(rec).shared);
-  if (rec.group && !rec.team) setGroupEnv(rec.group, rec.env, false); // a new group joins the server's environment
+  if (rec.group && !rec.team) setGroupEnv(rec.group, rec.env); // a new group joins the server's environment
   writeServers(prev ? list.map(x => (x.id === rec.id ? rec : x)) : [...list, rec]);
   if (!prev || prev.host !== rec.host || prev.port !== rec.port || prev.sshPort !== rec.sshPort || !!prev.noProbe !== rec.noProbe) scheduleAvail();
   return publicServer(rec);
@@ -613,8 +613,18 @@ ipcMain.handle('servers:save', async (_e, s) => {
 // Same rule as envOfServer in the renderer: a group decides for its servers; no valid environment = Local.
 function envOfServer(s) {
   if (s.team) return 'team';
-  if (!s.group) return validEnv(s.env) || 'local';
-  return servers().some(x => x.team && x.group === s.group) || teamGroups().some(g => g.name === s.group) ? 'team' : validEnv(envData().groups[s.group]) || 'local';
+  return s.group ? envsOfGroups()(s.group) : validEnv(s.env) || 'local';
+}
+// Reads the data once: returns group name -> environment id.
+function envsOfGroups() {
+  const team = new Set([...teamGroups().map(g => g.name), ...servers().filter(s => s.team).map(s => s.group)]), ed = envData(), ids = new Set(ed.envs.map(e => e.id));
+  return g => (team.has(g) ? 'team' : ids.has(ed.groups[g]) ? ed.groups[g] : 'local');
+}
+// Nested groups: { group: the group it is in }. Both must exist and be in the same environment, else the group is at the top.
+function groupParents() {
+  const names = new Set(groupNamesAll()), envOf = envsOfGroups();
+  const saved = { ...envData().parents, ...Object.fromEntries(teamGroups().map(g => [g.name, g.parent || ''])) };
+  return cleanParents(saved, (g, p) => names.has(g) && names.has(p) && envOf(g) === envOf(p));
 }
 // Export/import carry no logins (see serverexport.js); import skips name+host duplicates.
 const { exportData, exportFileName } = require('./serverexport');
@@ -625,7 +635,9 @@ ipcMain.handle('servers:export', async (_e, envId) => {
   if (!list.length) throw new Error('No servers to export.');
   const { canceled, filePath } = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('downloads'), exportFileName(env?.name || envId)) });
   if (canceled) return null;
-  fs.writeFileSync(filePath, JSON.stringify(exportData(list, env), null, 2));
+  const parents = groupParents();
+  const nested = list.map(s => (parents[s.group] ? { ...s, groupPath: groupPath(s.group, parents) } : s));
+  fs.writeFileSync(filePath, JSON.stringify(exportData(nested, env), null, 2));
   return filePath;
 });
 ipcMain.handle('servers:import', async () => {
@@ -636,7 +648,7 @@ ipcMain.handle('servers:import', async () => {
   if (!Array.isArray(arr)) throw new Error('Expected a list of servers.');
   const list = servers();
   const have = new Set(list.map(x => `${x.name}|${x.host}`));
-  const added = [];
+  const added = [], above = {}; // above: { group: the group it is in }, from the servers' groupPath
   for (const s of arr) {
     if (!s || !s.host || have.has(`${s.name || s.host}|${s.host}`)) continue;
     const type = s.type === 'rdp' ? 'rdp' : 'ssh';
@@ -649,8 +661,13 @@ ipcMain.handle('servers:import', async () => {
       userId: '', passwordEnc: '', os: type === 'rdp' ? 'windows' : '', noProbe: !!s.noProbe,
       logPaths: Array.isArray(s.logPaths) ? s.logPaths.map(String) : undefined,
     });
+    const chain = [...(Array.isArray(s.groupPath) ? s.groupPath : []), s.group].map(cleanGroup);
+    if (chain.every(g => g && g.toLowerCase() !== GROUP_RESERVED.toLowerCase())) chain.forEach((g, i) => { if (i) above[g] = chain[i - 1]; });
   }
   if (added.length) {
+    // A group that already exists here stays where it is: in its environment (its new servers with it) and its parent group.
+    const known = new Set(groupNamesAll());
+    const fresh = [...new Set([...Object.values(above), ...added.map(s => s.group)])].filter(g => g && !known.has(g));
     const name = String(data.environment?.name || '').trim().slice(0, 100);
     if (name && !['local', 'team'].includes(name.toLowerCase())) { // exported from one environment: back into the one with that name, created if missing
       const ed = envData();
@@ -660,10 +677,21 @@ ipcMain.handle('servers:import', async () => {
           color: /^#[0-9a-f]{6}$/i.test(data.environment.color || '') ? data.environment.color : '', description: '', vars: {} };
         ed.envs.push(env);
       }
-      // A group that already exists here stays in its environment, and its new servers with it.
-      const known = new Set([...groupList(), ...teamGroups().map(g => g.name), ...list.map(s => s.group)]);
-      for (const s of added) if (!s.group) s.env = env.id; else if (!known.has(s.group)) ed.groups[s.group] = env.id;
+      for (const s of added) if (!s.group) s.env = env.id;
+      for (const g of fresh) ed.groups[g] = env.id;
       writeJson('environments.json', ed);
+    }
+    const nest = Object.entries(above).filter(([g]) => fresh.includes(g));
+    if (nest.length) {
+      const ed = envData();
+      Object.assign(ed.parents, Object.fromEntries(nest));
+      const clean = cleanParents(above), envOf = envsOfGroups();
+      for (const g of fresh) { // a new group inside one you already have: in that one's environment
+        const mine = groupPath(g, clean).findLast(x => known.has(x));
+        if (mine) { if (validEnv(envOf(mine))) ed.groups[g] = envOf(mine); else delete ed.groups[g]; }
+      }
+      writeJson('environments.json', ed);
+      writeJson('groups.json', [...new Set([...groupList(), ...fresh])]); // the groups above may hold no server
     }
     writeServers([...list, ...added]);
     scheduleAvail();
@@ -690,67 +718,85 @@ ipcMain.handle('servers:delete', async (_e, id) => {
 const GROUP_RESERVED = 'Ungrouped';
 const groupList = () => readJson('groups.json', []);
 const cleanGroup = n => String(n || '').trim().slice(0, 100);
-// Team groups (team items of kind 'group': { name, color }) are listed with yours; only admins change them.
+// Team groups (team items of kind 'group': { name, color, parent }) are listed with yours; only admins change them.
 const teamGroups = () => teamItems('group').map(t => t.data);
 ipcMain.handle('groups:list', () => [...new Set([...groupList(), ...teamGroups().map(g => g.name)])]);
+const groupNamesAll = () => [...new Set([...groupList(), ...teamGroups().map(g => g.name), ...servers().map(s => s.group).filter(Boolean)])]; // also the ones only servers name
 // Optional color per group (gentle palette picked in the renderer): group_colors.json { name: '#rrggbb' }.
 const groupColors = () => readJson('group_colors.json', {});
 ipcMain.handle('groups:colors', () => ({ ...Object.fromEntries(teamGroups().filter(g => g.color).map(g => [g.name, g.color])), ...groupColors() }));
 // Renaming/recoloring a team group, or one with team servers, changes it for the whole team (admins only).
-async function saveTeamGroup(old, next, color) {
+async function saveTeamGroup(old, next, color, parent) {
+  const subs = teamGroups().filter(g => g.parent === old);
   if (old && old !== next) await teamDel('group', old);
-  await teamPut('group', next, { name: next, color: /^#[0-9a-f]{6}$/i.test(color || '') ? color : '' });
+  await teamPut('group', next, { name: next, color: /^#[0-9a-f]{6}$/i.test(color || '') ? color : '', parent });
+  if (old && old !== next) for (const g of subs) await teamPut('group', g.name, { ...g, parent: next });
   if (old && old !== next) for (const s of servers().filter(x => x.team && x.group === old)) await teamPut('server', s.id, cloud.splitServer({ ...s, group: next }).shared);
 }
-// save(old, name, color): old empty = create; otherwise rename (members follow). Returns the saved name.
-ipcMain.handle('groups:save', async (_e, oldName, name, color, env) => {
+// save(old, name, color, env, parent): old empty = create; otherwise rename (members follow). Returns the saved name.
+// parent: the group it is in ('' = top). A subgroup is always in its parent's environment, so moving a group moves its subgroups.
+ipcMain.handle('groups:save', async (_e, oldName, name, color, env, parentName) => {
   const old = cleanGroup(oldName), next = cleanGroup(name);
   if (!next) throw new Error('Group name is required');
   if (next.toLowerCase() === GROUP_RESERVED.toLowerCase()) throw new Error(`"${GROUP_RESERVED}" is reserved`);
-  const taken = new Set([...groupList(), ...teamGroups().map(g => g.name), ...servers().map(s => s.group).filter(Boolean)]);
+  const taken = new Set(groupNamesAll());
   if (next !== old && taken.has(next)) throw new Error(`A group named "${next}" already exists`);
-  if (old && (teamGroups().some(g => g.name === old) || servers().some(s => s.team && s.group === old))) await saveTeamGroup(old, next, color);
+  const parents = groupParents(), envOf = envsOfGroups(), team = !!old && envOf(old) === 'team';
+  const parent = cleanGroup(parentName ?? parents[old]), under = old ? groupsUnder(old, parents) : [];
+  if (parent) {
+    if (!taken.has(parent)) throw new Error(`Group "${parent}" does not exist`);
+    if (under.includes(parent)) throw new Error('A group cannot be inside itself or one of its subgroups');
+    if ((envOf(parent) === 'team') !== team) throw new Error('A team group and one of your own cannot be nested in each other');
+  }
+  const envTo = parent ? envOf(parent) : env ?? envOf(old);
+  if (team) await saveTeamGroup(old, next, color, parent);
   writeJson('groups.json', [...new Set([...groupList().filter(g => g !== old), next])]);
   if (old) writeServers(servers().map(s => (s.group === old && !s.team ? { ...s, group: next } : s)));
   const colors = groupColors();
   delete colors[old];
   if (/^#[0-9a-f]{6}$/i.test(color || '')) colors[next] = color; else delete colors[next];
   writeJson('group_colors.json', colors);
-  const ed = envData(), was = ed.groups[old];
-  delete ed.groups[old];
+  const ed = envData();
+  for (const g of Object.keys(ed.parents)) if (old && ed.parents[g] === old) ed.parents[g] = next;
+  for (const g of [old, next]) { delete ed.groups[g]; delete ed.parents[g]; }
+  if (!team) {
+    if (parent) ed.parents[next] = parent;
+    for (const g of [next, ...under.slice(1)]) if (validEnv(envTo)) ed.groups[g] = envTo; else delete ed.groups[g];
+  }
   writeJson('environments.json', ed);
-  if (!teamGroups().some(g => g.name === next)) setGroupEnv(next, env ?? was, true);
   return next;
 });
-// Deleting a group keeps its servers: they move to Ungrouped.
+// Deleting a group keeps its servers and subgroups: they move to the group it was in, or to Ungrouped / the top.
 ipcMain.handle('groups:delete', async (_e, name) => {
-  const n = cleanGroup(name);
+  const n = cleanGroup(name), up = groupParents()[n] || '';
   if (teamGroups().some(g => g.name === n) || servers().some(s => s.team && s.group === n)) {
     requireTeamAdmin();
-    for (const s of servers().filter(x => x.team && x.group === n)) await teamPut('server', s.id, cloud.splitServer({ ...s, group: '' }).shared);
+    for (const s of servers().filter(x => x.team && x.group === n)) await teamPut('server', s.id, cloud.splitServer({ ...s, group: up }).shared);
+    for (const g of teamGroups().filter(x => x.parent === n)) await teamPut('group', g.name, { ...g, parent: up });
     if (teamGroups().some(g => g.name === n)) await teamDel('group', n);
   }
   writeJson('groups.json', groupList().filter(g => g !== n));
-  writeServers(servers().map(s => (s.group === n && !s.team ? { ...s, group: '' } : s)));
+  writeServers(servers().map(s => (s.group === n && !s.team ? { ...s, group: up } : s)));
   const colors = groupColors();
   if (delete colors[n]) writeJson('group_colors.json', colors);
   const ed = envData();
-  if (delete ed.groups[n]) writeJson('environments.json', ed);
+  delete ed.groups[n]; delete ed.parents[n];
+  for (const g of Object.keys(ed.parents)) if (ed.parents[g] === n) { if (up) ed.parents[g] = up; else delete ed.parents[g]; }
+  writeJson('environments.json', ed);
 });
 
 // ---------- environments ----------
 // An environment = parameters ({{name}} in scripts) + the groups and servers in it.
-// environments.json { local: { name, color }, envs: [{ id, key, name, color, vars }], groups: { groupName: envId } }
+// environments.json { local: { name, color }, envs: [{ id, key, name, color, vars }], groups: { groupName: envId }, parents: { groupName: parent group } }
 // 'local' (always there: your own servers, and global variables as its parameters) and 'team' (the team's
 // servers/groups/variables, when you are in a team) are built in. A group without an entry, or a server without
 // env, is Local. ponytail: group names stay unique across environments (they key colors and filters everywhere).
-const envData = () => ({ local: {}, envs: [], groups: {}, ...readJson('environments.json', {}) });
+const envData = () => ({ local: {}, envs: [], groups: {}, parents: {}, ...readJson('environments.json', {}) });
 const validEnv = id => (id && envData().envs.some(e => e.id === id) ? id : '');
-function setGroupEnv(group, env, force) {
+function setGroupEnv(group, env) {
   const ed = envData();
-  if (!force && group in ed.groups) return;
-  const v = validEnv(env);
-  if (v) ed.groups[group] = v; else if (group in ed.groups) delete ed.groups[group]; else if (!force) return;
+  if (group in ed.groups || !validEnv(env)) return;
+  ed.groups[group] = env;
   writeJson('environments.json', ed);
 }
 const envKey = (name, taken) => {
@@ -770,7 +816,7 @@ ipcMain.handle('envs:list', () => {
     ...ed.envs.map(e => ({ ...e, shared: false })),
   ];
   if (teamCache().team) list.push({ id: 'team', key: 'team', name: 'Team', color: '', shared: true, builtin: true, readOnly: !isTeamAdmin(), vars: teamVars() });
-  return { list, groups };
+  return { list, groups, parents: groupParents() };
 });
 ipcMain.handle('envs:save', async (_e, env) => {
   const name = String(env.name || '').trim().slice(0, 100), color = /^#[0-9a-f]{6}$/i.test(env.color || '') ? env.color : '';
