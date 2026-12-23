@@ -64,6 +64,7 @@ const ioFixture = (dir, n) => {
   fs.mkdirSync(path.join(dir, 'block', 'sda'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'block', 'nvme0n1'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'block', 'loop0'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'block', 'sda', 'size'), '937703088\n'); // 480 GB in 512-byte sectors (no size file for nvme0n1)
   for (const i of ['eth0', 'eth2', 'bond0', 'docker0']) fs.mkdirSync(path.join(dir, 'net.d', i), { recursive: true });
   if (!n) { fs.symlinkSync('../bond0', path.join(dir, 'net.d', 'eth2', 'master')); fs.symlinkSync('../docker0', path.join(dir, 'net.d', 'docker0', 'x')); }
   fs.writeFileSync(path.join(dir, 'net.d', 'eth0', 'speed'), '1000\n'); // 1 Gb/s
@@ -113,15 +114,17 @@ test('IO_CMD (Linux half) + parseIo: per-interface and per-disk rates', { skip: 
   assert.deepStrictEqual(r.netTotal, { rx: 400000, tx: 55000, pps: 200, errs: 2, drops: 4, retrans: 1.5 });
   assert.deepStrictEqual(r.disks.map(x => x.name), ['nvme0n1', 'sda']); // whole disks only: no sda1, no loop0
   const sda = r.disks[1];
+  assert.deepStrictEqual([sda.size, r.disks[0].size], [937703088 * 512, null]);
   assert.deepStrictEqual([sda.rps, sda.wps, sda.rbs, sda.wbs], [20, 30, 8192 * 512 / 2, 4096 * 512 / 2]);
   assert.strictEqual(sda.await, (80 + 120) / (40 + 60));
   assert.strictEqual(sda.util, 25); // 500 ms busy in 2 s
   assert.strictEqual(r.diskTotal.util, 25);
 });
 test('parseIo: macOS iostat rows, and too little output', () => {
-  const r = parseIo('TS 10.0\nNET en0 1000 500 10 10 0 0\nNET en0 1000 500 10 10 0 0\nNET utun1 9 9\nMIO disk0 40.33 48 1.88\nMIO disk4 0.00 0 0.00\nTS 11.0\nNET en0 3000 1500 30 20 1 0\nNET utun1 99 99\nNET nan0* 5 5\n');
+  const r = parseIo('MSIZE disk0 500.3 GB\nTS 10.0\nNET en0 1000 500 10 10 0 0\nNET en0 1000 500 10 10 0 0\nNET utun1 9 9\nMIO disk0 40.33 48 1.88\nMIO disk4 0.00 0 0.00\nTS 11.0\nNET en0 3000 1500 30 20 1 0\nNET utun1 99 99\nNET nan0* 5 5\n');
   assert.deepStrictEqual(r.net.map(x => [x.name, x.rx, x.tx, x.virtual]), [['en0', 2000, 1000, false], ['utun1', 90, 90, true]]);
-  assert.deepStrictEqual(r.disks[0], { name: 'disk0', tps: 48, bs: 1.88 * 1048576, kbt: 40.33 });
+  assert.deepStrictEqual(r.disks[0], { name: 'disk0', tps: 48, bs: 1.88 * 1048576, kbt: 40.33, size: 500.3e9 });
+  assert.strictEqual(r.disks[1].size, null);
   assert.deepStrictEqual(r.diskTotal, { bs: 1.88 * 1048576, tps: 48 });
   assert.deepStrictEqual([r.net[0].pps, r.net[0].errs, r.net[0].speed, r.net[0].util, r.netTotal.retrans], [30, 1, null, null, null]); // macOS: no link speed / TCP counters
   assert.deepStrictEqual(parseIo('TS 1\n'), { interval: null, net: [], disks: [], netTotal: null, diskTotal: null });

@@ -557,6 +557,7 @@ td.state .av { width: 10px; height: 10px; vertical-align: middle; }
 .iotable td, .iotable th { padding: 6px 8px; white-space: nowrap; }
 .iotable td.r { font-variant-numeric: tabular-nums; }
 .iotable tr.virt td { color: var(--muted); }
+.iotable .dsize { margin-left: 8px; font-size: 11px; }
 .iotable .pv { width: auto; min-width: 4ch; margin-right: 6px; }
 .iotable .pbar { width: 44px; }
 .sth { margin: 4px 0 0; font-size: 16px; display: flex; align-items: center; gap: 8px; }

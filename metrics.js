@@ -81,14 +81,17 @@ function parseTop(stdout) {
 // whole disks only: the names in /sys/block). macOS has no such counters: iostat prints the 1 s interval itself,
 // MIO <disk> <KB per transfer> <transfers/s> <MB/s> (read and write together).
 // Linux: MASTER <iface> <bond / bridge>: a member's traffic is counted again on its bond or bridge.
+// Disk sizes, once: DSIZE <disk> <512-byte sectors> (Linux), MSIZE <disk> <number> <unit> (macOS diskutil, e.g. 500.3 GB).
 const IO_CMD = `if [ "$(uname -s)" = Darwin ]; then
   s() { echo "TS $(perl -MTime::HiRes=time -e 'printf "%.3f", time')"; netstat -ibn | awk '$3 ~ /^<Link#/ {print "NET", $1, $(NF-4), $(NF-1), $(NF-6), $(NF-3), $(NF-5)+$(NF-2), 0}'; }
+  diskutil list 2>/dev/null | awk '/[*]/ && $NF ~ /^disk[0-9]+$/ {for (i = 1; i <= NF; i++) if ($i ~ /^[*]/) {print "MSIZE", $NF, substr($i, 2), $(i+1); break}}'
   s
   iostat -d -K -c 2 -w 1 | awk 'NR==1{for(i=1;i<=NF;i++)n[i]=$i} NR>2{l=$0} END{split(l,v," "); for(i=1;i in n;i++) print "MIO", n[i], v[3*i-2], v[3*i-1], v[3*i]}'
   s
 else
   B=" $(ls /sys/block 2>/dev/null | tr '\\n' ' ') "
   for f in /sys/class/net/*/speed; do v=$(cat "$f" 2>/dev/null) && echo "SPEED $(basename "$(dirname "$f")") $v"; done
+  for d in $B; do [ -r "/sys/block/$d/size" ] && echo "DSIZE $d $(cat "/sys/block/$d/size")"; done
   for f in /sys/class/net/*/master; do [ -e "$f" ] && echo "MASTER $(basename "$(dirname "$f")") $(basename "$(readlink "$f")")"; done
   s() { echo "TS $(cut -d' ' -f1 /proc/uptime)"; tr ':' ' ' < /proc/net/dev | awk 'NR>2{print "NET", $1, $2, $10, $3, $11, $4+$12, $5+$13}'
     awk '/^Tcp:/{if(!h){for(i=1;i<=NF;i++)c[$i]=i;h=1}else print "TCP", $c["OutSegs"], $c["RetransSegs"]}' /proc/net/snmp 2>/dev/null
@@ -102,7 +105,7 @@ const VIRT_NET = /^(lo\d*|tun|utun|tap|wg|ipsec|nan|veth|docker|br-|virbr|cni|fl
 const SKIP_DISK = /^(loop|ram|zram|sr|fd|dm-|md)/;
 
 function parseIo(stdout) {
-  const snaps = [], mio = [], master = {}, speed = {}; // mio: macOS iostat rows; master: interface -> its bond / bridge; speed: Mb/s
+  const snaps = [], mio = [], master = {}, speed = {}, dsize = {}; // dsize: disk -> bytes // mio: macOS iostat rows; master: interface -> its bond / bridge; speed: Mb/s
   for (const line of String(stdout).split('\n')) {
     const [tag, ...f] = line.trim().split(/\s+/);
     if (tag === 'TS') snaps.push({ t: Number(f[0]), net: {}, dsk: {}, tcp: null });
@@ -112,6 +115,8 @@ function parseIo(stdout) {
     else if (tag === 'DSK' && snaps.length) snaps.at(-1).dsk[f[0]] = f.slice(1).map(Number);
     else if (tag === 'MIO' && f.length === 4) mio.push(f);
     else if (tag === 'MASTER' && f.length === 2) master[f[0]] = f[1];
+    else if (tag === 'DSIZE' && Number(f[1]) > 0) dsize[f[0]] = Number(f[1]) * 512;
+    else if (tag === 'MSIZE' && Number(f[1]) > 0) dsize[f[0]] = Number(f[1]) * ({ B: 1, KB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12, PB: 1e15 }[f[2]] || 0) || undefined;
   }
   const empty = { interval: null, net: [], disks: [], netTotal: null, diskTotal: null };
   if (snaps.length < 2) return empty;
@@ -136,6 +141,7 @@ function parseIo(stdout) {
   });
   if (mio.length) disks = mio.filter(([n]) => !SKIP_DISK.test(n)).map(([n, kbt, tps, mbs]) => ({
     name: n, tps: Number(tps) || 0, bs: (Number(mbs) || 0) * 1048576, kbt: Number(kbt) || 0 }));
+  for (const d of disks) d.size = dsize[d.name] || null; // bytes; null = unknown
   disks.sort((x, y) => x.name.localeCompare(y.name, undefined, { numeric: true }));
   const sum = (list, k) => list.reduce((s, x) => s + (x[k] || 0), 0);
   return {

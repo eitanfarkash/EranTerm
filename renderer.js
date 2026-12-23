@@ -4626,6 +4626,7 @@ async function openServer(s, { place = true } = {}) { // place: false = keep the
   // Network + disk I/O. Linux: per disk as iostat -x (reads / writes per second, throughput, await, %util); macOS iostat has no read / write split.
   const fmtRate = b => (!Number.isFinite(b) ? '—' : b >= 1073741824 ? (b / 1073741824).toFixed(2) + ' GB/s' : b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB/s'
     : b >= 1024 ? (b / 1024).toFixed(1) + ' KB/s' : Math.round(b) + ' B/s');
+  const fmtGb = b => { const g = b / 1e9; return `${g < 10 ? g.toFixed(1) : Math.round(g).toLocaleString('en-US')} GB`; }; // disk size, as sold (1 GB = 10^9 bytes)
   const n1 = x => (!Number.isFinite(x) ? '—' : x >= 1e6 ? (x / 1e6).toFixed(2) + 'M' : x >= 1e4 ? (x / 1e3).toFixed(1) + 'k' : x >= 100 ? Math.round(x) : x.toFixed(1));
   const td = (text, title) => el('td', { className: 'r mono', textContent: text, title: title || '' });
   const total = (label, value, title) => el('div', { title: title || '' }, el('small', { textContent: label }), el('b', { textContent: value }));
@@ -4717,7 +4718,8 @@ async function openServer(s, { place = true } = {}) { // place: false = keep the
       ? [total('Throughput', fmtRate(dt.bs), 'Read and write together (macOS iostat does not split them)'), total('Transfers', `${n1(dt.tps)}/s`)]
       : [total('Read', fmtRate(dt.rbs), `${n1(dt.rps)} reads/s`), total('Write', fmtRate(dt.wbs), `${n1(dt.wps)} writes/s`), total('Busiest disk', `${Math.round(dt.util)}%`, 'The highest %util of the disks')]));
     q('.dRows').replaceChildren(...(none || !io.disks.length ? noRows(mac ? 4 : 7, none ? 'Not available on this server.' : 'No disks found.')
-      : io.disks.map(d => el('tr', {}, el('td', { className: 'mono', textContent: d.name }), ...(mac
+      : io.disks.map(d => el('tr', {}, el('td', { className: 'mono', title: d.size ? `${d.name}: ${fmtGb(d.size)} (${(d.size / 1073741824).toFixed(1)} GiB)` : '' },
+        d.name, d.size ? el('span', { className: 'dsize muted', textContent: fmtGb(d.size) }) : null), ...(mac
         ? [td(n1(d.tps)), td(n1(d.kbt)), td(fmtRate(d.bs))]
         : [td(n1(d.rps)), td(n1(d.wps)), td(fmtRate(d.rbs)), td(fmtRate(d.wbs)), td(ms(d.await)),
           el('td', { className: 'r pcell' }, el('span', { className: 'mono pv' + (d.util >= 90 ? ' hotv' : ''), textContent: Math.round(d.util) + '%' }), bar(d.util))])))));
