@@ -126,6 +126,12 @@ test('renames a VM, with the name escaped', async t => {
   assert.match(seen.find(s => s.method === 'Rename_Task').body, /<_this type="VirtualMachine">vm-1<\/_this><newName>b &#60;2&#62;<\/newName>/);
 });
 
+test('renames a folder', async t => {
+  const { vc, seen } = await fakeVcenter(t);
+  assert.deepStrictEqual(await run(vc, 'p&w', [{ id: 'group-v3', name: 'a', newName: 'b & c' }], { action: 'renameFolder' }, 1), [{ name: 'a', error: '' }]);
+  assert.match(seen.find(s => s.method === 'Rename_Task').body, /<_this type="Folder">group-v3<\/_this><newName>b &#38; c<\/newName>/);
+});
+
 test('creates a folder under a parent', async t => {
   const { vc, seen } = await fakeVcenter(t);
   assert.strictEqual(await createFolder(vc, 'p&w', 'group-v3', 'a & b'), 'task-1');

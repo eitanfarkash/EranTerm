@@ -14,6 +14,7 @@ const APP_FEATS = {
   processes: { title: 'Processes', icon: '⚙️', hint: 'running count by command line', blank: () => [{ id: uid(), name: '', cmdMatch: '', when: [], min: 1 }] },
   services: { title: 'Services', icon: '🛎', hint: 'systemd / launchd / Windows service is running', blank: () => [{ id: uid(), name: '', service: '', when: [] }] },
   port: { title: 'TCP port', icon: '🔌', hint: 'port answers on localhost', blank: () => '' },
+  registry: { title: 'Registry', icon: '🗝', hint: 'Windows only: show values of a key, or warn when one is wrong', blank: () => [{ id: uid(), name: '', key: '', values: [] }] },
   osName: { title: 'Installed name', icon: '📦', hint: 'as Inventory lists it; gives the version', blank: () => [] },
 };
 // Drop features that hold nothing, so the editor shows only what was really set up.
@@ -21,7 +22,7 @@ const pruneFeats = t => {
   if (!t.http?.url) delete t.http;
   if (!t.version?.command?.some(r => String(r.value).trim()) && !t.version?.regex) delete t.version;
   if (t.port === '' || t.port == null) delete t.port;
-  for (const k of ['logs', 'processes', 'services', 'osName']) if (Array.isArray(t[k]) && !t[k].length) delete t[k];
+  for (const k of ['logs', 'processes', 'services', 'osName', 'registry']) if (Array.isArray(t[k]) && !t[k].length) delete t[k];
   return t;
 };
 const blankType = () => ({ id: '', name: '', intervalSec: 300, path: [] });
@@ -33,7 +34,7 @@ function initApplications(panel) {
   // Editor UI state lives here (not in the DOM): sections left open, rows/items shown as labels. Reset by open().
   // ponytail: labels keyed by the row object itself (WeakSet), so no ids are added to the saved data.
   const openSecs = new Set(), editing = new WeakSet(); // rows opened for editing; any other row with a value shows as a label
-  const filled = x => [x.value, x.name, x.cmdMatch, x.service].some(v => String(v ?? '').trim()); // empty rows stay in edit mode
+  const filled = x => [x.value, x.name, x.cmdMatch, x.service, x.key].some(v => String(v ?? '').trim()); // empty rows stay in edit mode
   const fold = arr => arr.forEach(x => editing.delete(x)); // before adding a row: the existing ones become labels
   let hintIds = () => []; // servers the OS selector hint checks against (set by the open editor)
   const root = el('div', { className: 'apps-root' });
@@ -160,6 +161,21 @@ function initApplications(panel) {
     const has = k => (base ? k in base : k in o);
     const svcCard = v => el('div', { className: 'apps-card' }, el('div', { className: 'drow' }, inp(v, 'name', { placeholder: 'Name (optional), e.g. Web server' }),
       inp(v, 'service', { className: 'mono', placeholder: 'Service name: nginx · com.acme.agent · W3SVC', required: true })), lbl('Only on', osSel(v, 'when')));
+    const regCard = g => {
+      const rowsBox = el('div', { className: 'apps-rows' });
+      const paint = () => rowsBox.replaceChildren(...(g.values ||= []).map((v, i) => {
+        const expect = inp(v, 'expect', { className: 'mono', placeholder: 'Expected' }), op = sel(v, 'op', { '': 'Show only', exists: 'Warn if missing', eq: 'Warn unless =', ne: 'Warn if =',
+          contains: 'Warn unless contains', regex: 'Warn unless matches regex', gte: 'Warn unless ≥', lte: 'Warn unless ≤' });
+        const show = () => { expect.hidden = !v.op || v.op === 'exists'; };
+        op.addEventListener('change', show); show();
+        return el('div', { className: 'drow' }, inp(v, 'value', { className: 'mono', placeholder: 'Value name, or (Default)' }), op, expect,
+          iconBtn('✕', 'Remove', () => { g.values.splice(i, 1); paint(); }, 'icon danger'));
+      }), el('button', { className: 'linkbtn', textContent: '＋ Value', onclick: () => { g.values.push({ value: '', op: '', expect: '' }); paint(); } }));
+      paint();
+      return el('div', { className: 'apps-card' }, el('div', { className: 'drow' }, inp(g, 'name', { placeholder: 'Name (optional)' }),
+        inp(g, 'key', { className: 'mono w2', placeholder: 'HKLM\\SOFTWARE\\Vendor\\App', required: true })), rowsBox,
+      el('small', { className: 'muted', textContent: 'No values listed: all values and subkey names of the key are shown. HKCU is the hive of the SSH user.' }));
+    };
     const out = [
       group('path', 'Application path', () => rows(o, 'path', '/opt/myapp', '+ Application path')),
       has('osName') && group('osName', 'Application name as listed in OS', () => el('div', {}, rows(o, 'osName', 'e.g. nginx', '+ Application name'),
@@ -185,6 +201,8 @@ function initApplications(panel) {
           lbl('min', inp(p, 'min', { type: 'number', min: 0, className: 'num' }))), lbl('Only on', osSel(p, 'when'))), undefined, 'processes')),
       has('services') && group('services', 'Services', () => list(o.services, () => ({ id: uid(), name: '', service: '', when: [] }), svcCard,
         v => ({ ...structuredClone(v), id: uid(), name: '' }), 'services')),
+      has('registry') && group('registry', 'Registry (Windows)', () => list(o.registry, () => ({ id: uid(), name: '', key: '', values: [] }), regCard,
+        g => ({ ...structuredClone(g), id: uid(), name: '' }), 'registry')),
     ].filter(Boolean);
     // Sections in the order the features were added (object key order: a newly added one lands at the bottom); path first.
     const order = Object.keys(base || o).filter(k => k !== 'path');
@@ -204,6 +222,10 @@ function initApplications(panel) {
     if (o.logs) o.logs = o.logs.filter(l => l.name || l.path.length);
     if (o.processes) o.processes = o.processes.filter(p => p.cmdMatch);
     if (o.services) o.services = o.services.filter(v => String(v.service || '').trim());
+    if (o.registry) {
+      o.registry = o.registry.filter(g => String(g.key || '').trim());
+      o.registry.forEach(g => { g.values = (g.values || []).filter(v => String(v.value || '').trim()); });
+    }
   };
 
   // ---------- load / save ----------
@@ -273,6 +295,8 @@ function initApplications(panel) {
     logs: (c.logs || []).map(l => line(el('b', { textContent: l.name || '(no name)' }), badge({ load: 'load', tail: '● tail', record: '⏺ record', none: 'off' }[l.mode || 'none'], l.mode),
       l.alert?.pattern && badge(`🔔 /${l.alert.pattern}/`, l.alert.level), l.when?.length ? osB(l.when) : null)),
     processes: (c.processes || []).map(x => line(el('b', { textContent: x.name || x.cmdMatch }), badge(`≥ ${x.min ?? 1}`), x.when?.length ? osB(x.when) : null)),
+    registry: (c.registry || []).map(g => line(el('b', { textContent: g.name || g.key }), g.name ? el('code', { textContent: g.key }) : null,
+      badge(g.values?.length ? g.values.map(v => v.value).join(', ') : 'all'), g.values?.some(v => v.op) ? badge('🔔 check', 'warn') : null)),
     services: (c.services || []).map(v => line(el('b', { textContent: v.name || v.service }), v.name ? el('code', { textContent: v.service }) : null, v.when?.length ? osB(v.when) : null)),
   });
   // Section card (no folding: rows/lines inside show as labels and open one at a time).
@@ -287,7 +311,7 @@ function initApplications(panel) {
       el('header', {}, el('span', { className: 'apps-ficon', textContent: icon }), el('b', { textContent: title }), el('small', { textContent: kids.length > 1 ? String(kids.length) : '' })), ...kids) : null);
     const tiles = [
       tile('📁', 'Application path', K.path, true), tile('📦', 'Installed name', K.osName), tile('🔌', 'TCP port', K.port), tile('🌐', 'HTTP check', K.http),
-      tile('🏷', 'Version', K.version), tile('📄', 'Logs', K.logs, true), tile('⚙️', 'Processes', K.processes), tile('🛎', 'Services', K.services),
+      tile('🏷', 'Version', K.version), tile('📄', 'Logs', K.logs, true), tile('⚙️', 'Processes', K.processes), tile('🛎', 'Services', K.services), tile('🗝', 'Registry', K.registry, true),
     ].filter(Boolean);
     return el('div', { className: 'apps-sum' },
       el('div', { className: 'apps-sumhead' }, badge(`⏱ every ${c.intervalSec || 300}s`), badge(`${tiles.length} feature${tiles.length === 1 ? '' : 's'}`)),

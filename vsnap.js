@@ -228,6 +228,7 @@ const ACTIONS = {
   rename,
   move: async (api, vm, o) => api.task(await api.call('MoveIntoFolder_Task', 'Folder', o.dest, `<list type="VirtualMachine">${escape(vm)}</list>`)),
   renameVm: async (api, vm, _o, item) => api.task(await api.call('Rename_Task', VM, vm, `<newName>${escape(item.newName)}</newName>`)),
+  renameFolder: async (api, folder, _o, item) => api.task(await api.call('Rename_Task', 'Folder', folder, `<newName>${escape(item.newName)}</newName>`)),
   take: async (api, vm, o) => api.task(await api.call('CreateSnapshot_Task', VM, vm,
     `<name>${escape(o.name)}</name><description>${escape(o.description)}</description><memory>${!!o.memory}</memory><quiesce>false</quiesce>`)),
   revertLast: async (api, vm) => {

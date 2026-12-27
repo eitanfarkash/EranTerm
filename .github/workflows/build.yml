@@ -21,8 +21,8 @@ jobs:
       matrix:
         # macos-15-intel: GitHub's arm64 macOS runners often have no capacity (job cancelled after 15 min unstarted).
         # Only Apple silicon (arm64) packages are built (package.json build.mac); the Intel runner cross-builds them.
-        # Windows paused (no Windows builds or releases until further notice): add windows-latest back to resume.
-        os: [macos-15-intel]
+        # windows-latest builds the x64 installer.
+        os: [macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

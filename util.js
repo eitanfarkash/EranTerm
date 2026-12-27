@@ -15,7 +15,7 @@ const ENTITY_TYPES = { server: 'Server', user: 'User', group: 'Group', env: 'Env
 function entityType({ action = '', type }) {
   const [cat, verb, sub] = action.split('.');
   if (type) return type;
-  if (action === 'file.mkdir' || action === 'vcenter.createFolder') return 'Folder';
+  if (action === 'file.mkdir' || action === 'vcenter.createFolder' || action === 'vcenter.renameFolder') return 'Folder';
   if (cat === 'vcenter' && ['add', 'edit', 'delete'].includes(verb) && !sub) return 'vCenter';
   if (cat === 'team' && sub) return ENTITY_TYPES[verb] || (verb === 'vars' ? 'Variables' : 'Team');
   return ENTITY_TYPES[cat] || '';
@@ -371,7 +371,7 @@ const MENU_SECTIONS = [
   ['add', 'addServers', 'sub', 'tabs', 'tgNew', 'tg', 'tgOut', 'ungroup'],          // add / group
   ['details', 'info', 'copyIp', 'copyName'],                          // information
   ['fav', 'star', 'mute', 'muteGroup'],                               // favorite / notifications
-  ['edit', 'bulk', 'renameVm', 'move', 'host', 'refreshName', 'refreshNames', 'reload', 'byName'], // edit / refresh
+  ['edit', 'bulk', 'renameVm', 'renameFolder', 'move', 'host', 'refreshName', 'refreshNames', 'reload', 'byName'], // edit / refresh
   ['start', 'stop', 'suspend', 'reset', 'shutdown', 'reboot'],        // power
   ['snap', 'snaps', 'revertLast', 'deleteAll'],                                  // snapshots
   ['clone', 'multi'],                                                 // clone

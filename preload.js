@@ -66,7 +66,7 @@ contextBridge.exposeInMainWorld('api', {
     pickLogDir: cur => ipcRenderer.invoke('settings:pickLogDir', cur),
     pickKeyFile: cur => ipcRenderer.invoke('settings:pickKeyFile', cur),
     saveRecording: (name, text) => ipcRenderer.invoke('rec:save', name, text), // -> saved file path (in the logs & recordings folder)
-    setAvail: a => ipcRenderer.invoke('settings:setAvail', a), // { on, intervalSec, notifyApp, notifyOs, followEnv }
+    setAvail: a => ipcRenderer.invoke('settings:setAvail', a), // { on, intervalSec, notifyApp, notifyOs, followEnv, awakeMin }
     setVcHist: p => ipcRenderer.invoke('settings:setVcHist', p), // { on, by, count, days }
     setRdpClient: c => ipcRenderer.invoke('settings:setRdpClient', c), // 'freerdp' | 'windowsapp'
   },
@@ -169,6 +169,18 @@ contextBridge.exposeInMainWorld('api', {
     list: connId => ipcRenderer.invoke('docker:list', connId),
     stats: (connId, sudo) => ipcRenderer.invoke('docker:stats', connId, sudo),
     action: (connId, action, name, sudo) => ipcRenderer.invoke('docker:action', connId, action, name, sudo),
+  },
+  plugins: {
+    state: on => ipcRenderer.send('plugins:state', on),
+    onToggle: cb => ipcRenderer.on('ui:plugin', (_e, id, on) => cb(id, on)),
+  },
+  parallels: {
+    has: connId => ipcRenderer.invoke('parallels:has', connId),
+    host: connId => ipcRenderer.invoke('parallels:host', connId),
+    run: (connId, op, args) => ipcRenderer.invoke('parallels:run', connId, op, args),
+    snapshots: (connId, id) => ipcRenderer.invoke('parallels:snapshots', connId, id),
+    screen: ip => ipcRenderer.invoke('parallels:screen', ip),
+    identity: (connId, name, os, keepRunning) => ipcRenderer.invoke('parallels:identity', connId, name, os, keepRunning),
   },
   screens: {
     list: connId => ipcRenderer.invoke('screens:list', connId),

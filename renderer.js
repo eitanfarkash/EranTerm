@@ -727,6 +727,7 @@ function renderNav() {
   $('#navScripts').classList.toggle('active', homeMode === 'scripts');
   $('#navBcast').classList.toggle('active', homeMode === 'bcast');
   $('#navVcenter').classList.toggle('active', homeMode === 'vcenter');
+  $('#navPrl').classList.toggle('active', homeMode === 'parallels');
   $('#navGroups').replaceChildren(...groupNames().map(name => tintGroup(el('button', {
     className: 'navitem' + (g === name ? ' active' : ''), title: name, onclick: () => setMode(g === name ? 'all' : 'group:' + name), // click again = back to All Servers
   }, el('i', { textContent: name === UNGROUPED ? '◌' : envIcon(envById(envOfGroup(name))), title: name === UNGROUPED ? '' : `Environment: ${envById(envOfGroup(name))?.name}` }),
@@ -738,7 +739,7 @@ function renderNav() {
   $('#envCount').textContent = envs.list.length || '';
   $('#envsView').hidden = homeMode !== 'envs';
   if (homeMode === 'envs') renderEnvPage();
-  $('#serversView').hidden = ['users', 'deploy', 'apps', 'scripts', 'bcast', 'envs', 'vcenter'].includes(homeMode);
+  $('#serversView').hidden = ['users', 'deploy', 'apps', 'scripts', 'bcast', 'envs', 'vcenter', 'parallels'].includes(homeMode);
   $('#usersView').hidden = homeMode !== 'users';
   paintSrvPanel(); // the details panel belongs to the All Servers / Favorites / group pages only
   $('#deployView').hidden = homeMode !== 'deploy';
@@ -746,6 +747,7 @@ function renderNav() {
   $('#scriptsView').hidden = homeMode !== 'scripts';
   $('#bcastView').hidden = homeMode !== 'bcast';
   $('#vcenterView').hidden = homeMode !== 'vcenter';
+  $('#prlView').hidden = homeMode !== 'parallels';
   $('#home .content').classList.toggle('flush', homeMode === 'deploy');
   $('#home .content').classList.toggle('fill', ['scripts', 'bcast', 'envs'].includes(homeMode));
   if (homeMode === 'deploy') deploys ||= initDeployments($('#deployView .panel'));
@@ -754,6 +756,7 @@ function renderNav() {
   if (homeMode === 'bcast') bcastOptions();
   $('#vcPanel').hidden = $('#vcJobs').hidden = true;
   if (homeMode === 'vcenter') (vmPanel ||= initVcenter($('#vcenterView'))).load();
+  if (homeMode === 'parallels') showPrlHome();
   // suggestions for the server form
   $('#usernameList').replaceChildren(...users.map(u => el('option', { value: userText(u) })));
 }
@@ -2101,6 +2104,7 @@ $('#navApps').onclick = () => setMode('apps');
 $('#navScripts').onclick = () => setMode('scripts');
 $('#navBcast').onclick = () => setMode('bcast');
 $('#navVcenter').onclick = () => setMode('vcenter');
+$('#navPrl').onclick = () => setMode('parallels');
 $('#navEnvs').onclick = () => setMode('envs');
 
 // ---- users (saved credentials) ----
@@ -2241,6 +2245,7 @@ async function openSettings(focusKey = false) {
   f.elements.availApp.checked = aiSettings.avail.notifyApp;
   f.elements.availOs.checked = aiSettings.avail.notifyOs;
   f.elements.availEnv.checked = aiSettings.avail.followEnv;
+  f.elements.availAwake.value = aiSettings.avail.awakeMin;
   paintKa();
   f.elements.notify.checked = notifyOn();
   f.elements.defaultPanel.value = defaultPanel();
@@ -2515,7 +2520,7 @@ function renderBkTree() {
 }
 // Settings tab: what the backup holds, then every setting as a compact name/value list.
 const BK_LABELS = { aiProvider: 'AI provider', autoUpdate: 'Automatic updates', updateEvery: 'Check for updates', updateNotify: 'Update notifications',
-  'avail.on': 'Keep alive', 'avail.intervalSec': 'Keep-alive interval', 'avail.notifyApp': 'Notify in the app', 'avail.notifyOs': 'Notify in macOS' };
+  'avail.on': 'Keep alive', 'avail.intervalSec': 'Keep-alive interval', 'avail.notifyApp': 'Notify in the app', 'avail.notifyOs': 'Notify in macOS', 'avail.awakeMin': 'Stay awake after lock (min)' };
 function renderBkSettings() {
   const f = bkData.files || {}, n = v => (Array.isArray(v) ? v.length : v && typeof v === 'object' ? Object.keys(v).length : 0);
   const counts = [['Servers', f['servers.json']], ['Groups', f['groups.json']], ['Environments', f['environments.json']?.envs], ['Saved users', f['users.json']],
@@ -2700,10 +2705,10 @@ $('#settingsForm').addEventListener('submit', async e => {
       await api.settings.setLog({ logToFile: f.logToFile.checked, logDir: f.logDir.value, logMaxMB: +f.logMaxMB.value, logKeep: +f.logKeep.value });
     }
     if (f.availOn.checked !== aiSettings.avail.on || Number(f.availSec.value) !== aiSettings.avail.intervalSec
-      || f.availApp.checked !== aiSettings.avail.notifyApp || f.availOs.checked !== aiSettings.avail.notifyOs || f.availEnv.checked !== aiSettings.avail.followEnv) {
-      await api.settings.setAvail({ on: f.availOn.checked, intervalSec: f.availSec.value, notifyApp: f.availApp.checked, notifyOs: f.availOs.checked, followEnv: f.availEnv.checked });
+      || f.availApp.checked !== aiSettings.avail.notifyApp || f.availOs.checked !== aiSettings.avail.notifyOs || f.availEnv.checked !== aiSettings.avail.followEnv || Number(f.availAwake.value) !== aiSettings.avail.awakeMin) {
+      await api.settings.setAvail({ on: f.availOn.checked, intervalSec: f.availSec.value, notifyApp: f.availApp.checked, notifyOs: f.availOs.checked, followEnv: f.availEnv.checked, awakeMin: f.availAwake.value });
       availNotify = { notifyApp: f.availApp.checked, notifyOs: f.availOs.checked };
-      aiSettings.avail = { ...aiSettings.avail, on: f.availOn.checked, intervalSec: Math.max(10, Number(f.availSec.value) || 60) }; // the server form's "Disabled" label reads it
+      aiSettings.avail = { ...aiSettings.avail, on: f.availOn.checked, intervalSec: Math.max(10, Number(f.availSec.value) || 60), notifyApp: f.availApp.checked, notifyOs: f.availOs.checked, followEnv: f.availEnv.checked, awakeMin: Math.min(1440, Math.max(0, Math.round(Number(f.availAwake.value)) || 0)) }; // the server form's "Disabled" label reads it
     }
     const vh = { on: f.vcHistOn.checked, ...histPolicy({ by: f.vcHistBy.value, count: f.vcHistCount.value, days: f.vcHistDays.value }) };
     if (JSON.stringify(vh) !== JSON.stringify(aiSettings.vcHist)) await api.settings.setVcHist(vh);
@@ -3982,6 +3987,7 @@ async function openServer(s, { place = true } = {}) { // place: false = keep the
     if (name === 'sapps') v.paintApps?.();
     if (name === 'docker') loadDocker(); // list every time the tab is opened
     if (name === 'screens') loadScreens();
+    if (name === 'prl') loadPrl();
   }
   root.querySelectorAll('.srvbody > .side .navitem[data-panel]').forEach(b => (b.onclick = () => pickPanel(b.dataset.panel)));
   root.querySelectorAll('.lsplit').forEach(b => (b.onclick = () => { v.lsplit = v.lsplit === b.dataset.split ? null : b.dataset.split; pickPanel('logs'); }));
@@ -4536,7 +4542,8 @@ async function openServer(s, { place = true } = {}) { // place: false = keep the
       const http = i.httpCode == null ? null : i.httpCode, httpOk = http != null && http === +(c.http?.expectCode || 200);
       const need = n => (c.processes || []).find(p => p.name === n)?.min ?? 1;
       const issues = !i.at ? [] : [i.port === false && `Port ${c.port || ''} closed`, ...procs.filter(([n, k]) => k < need(n)).map(([n, k]) => `${n}: ${k}/${need(n)} running`),
-        ...svcs.filter(([, st]) => st !== 'running').map(([n, st]) => `Service ${n} ${st}`), http != null && !httpOk && `HTTP ${http}`].filter(Boolean);
+        ...svcs.filter(([, st]) => st !== 'running').map(([n, st]) => `Service ${n} ${st}`), http != null && !httpOk && `HTTP ${http}`,
+        ...(i.registry || []).flatMap(g => g.rows.filter(x => !x.ok).map(x => `Registry ${g.name}: ${x.name} ${x.value == null ? 'missing' : `= ${x.value}`}`))].filter(Boolean);
       const appNotes = big ? (cur.notifications || []).filter(n => n.appId === a.id).sort((x, y) => y.at - x.at).slice(0, 4) : [];
       return el('section', { className: 'sacard ' + (i.status || 'none') },
         el('header', {},
@@ -4563,7 +4570,11 @@ async function openServer(s, { place = true } = {}) { // place: false = keep the
             return el('span', { className: 'saproc ' + (ok ? 'ok' : 'bad'), title: ok ? `${k} running` : `${k} running — fewer than needed` }, el('b', { textContent: n }), big ? ` ${k}/${need(n)}` : ` (${k})`);
           }))) : null,
           svcs.length ? el('div', { className: 'sadet' }, el('span', { textContent: 'Services' }), el('span', { className: 'saprocs' }, ...svcs.map(([n, st]) =>
-            el('span', { className: 'saproc ' + (st === 'running' ? 'ok' : 'bad'), title: st }, el('b', { textContent: n }), big ? ` ${st}` : '')))) : null)
+            el('span', { className: 'saproc ' + (st === 'running' ? 'ok' : 'bad'), title: st }, el('b', { textContent: n }), big ? ` ${st}` : '')))) : null,
+          ...(i.registry || []).map(g => el('div', { className: 'sadet' }, el('span', { textContent: g.name, title: g.key }), el('span', { className: 'saprocs' },
+            ...(g.found ? [] : [el('span', { className: 'saproc bad', textContent: 'key not found' })]),
+            ...g.rows.map(x => el('span', { className: 'saproc ' + (!x.ok ? 'bad' : x.op ? 'ok' : ''), title: x.value ?? 'missing' }, el('b', { textContent: x.name }), ` = ${x.value ?? '—'}`)),
+            ...g.subkeys.map(k => el('span', { className: 'saproc', textContent: `📁 ${k}` }))))))
           : el('p', { className: 'saempty', textContent: 'Not checked yet — press ⟳ to check it now.' }),
         appNotes.length ? el('div', { className: 'sarecent' }, el('span', { textContent: 'Recent events' }), ...appNotes.map(n => el('div', { className: 'sanote ' + n.level, title: n.body || '' },
           el('i'), el('b', { textContent: n.title }), el('small', { textContent: agoShort(n.at) === 'now' ? 'just now' : `${agoShort(n.at)} ago` })))) : null,
@@ -5474,6 +5485,23 @@ async function openServer(s, { place = true } = {}) { // place: false = keep the
     dk.timer = ms ? setInterval(() => { if (v.panel === 'docker' && !root.hidden) loadDocker(); }, ms) : null;
   };
 
+  // ---- Parallels tab (feature 'parallels', prlpanel.js): shown once the Mac says it has prlctl. Off: nothing is asked ----
+  let prlHas = false, prlPanel;
+  v.paintPrlNav = () => {
+    q('.navitem[data-panel="prl"]').hidden = !featureOn('parallels') || !prlHas;
+    if (!featureOn('parallels')) { prlPanel?.stop(); if (v.panel === 'prl') pickPanel('term'); }
+    else if (!prlHas && v.connId && !s.local) v.findPrl(); // just switched on
+  };
+  v.findPrl = async () => {
+    if (!featureOn('parallels')) return;
+    prlHas = await api.parallels.has(v.connId).catch(() => false);
+    if (prlHas) { prlRemember(s.id, true); q('.navitem[data-panel="prl"]').hidden = false; if (v.panel === 'prl') loadPrl(); } // reconnected with the tab open
+  };
+  function loadPrl() {
+    if (!v.connId || !featureOn('parallels')) return;
+    (prlPanel ||= initParallels(q('.panel.prl'), { hosts: () => [s], single: true })).load();
+  }
+
   // ---- Screens tab (feature 'screens'): the server's GNU screen sessions. Each one is entered in its own terminal session ----
   const snOff = () => !featureOn('screens') || !!s.local;
   v.paintScreensNav = () => { q('.navitem[data-panel="screens"]').hidden = q('.tscreens').hidden = snOff(); };
@@ -5616,6 +5644,7 @@ async function openServer(s, { place = true } = {}) { // place: false = keep the
     clearInterval(statsTimer);
     clearInterval(invTimer);
     clearInterval(dk.timer);
+    prlPanel?.stop();
     stopTail();
     sideTerm?.dispose();
     for (const x of [...sessions]) closeSession(x);
@@ -5724,6 +5753,7 @@ async function openServer(s, { place = true } = {}) { // place: false = keep the
   if (!views.has(s.id)) return api.ssh.disconnect(v.connId); // tab closed while connecting
   setStatus('● CONNECTED', 'on');
   if (!s.local) runOnConnect();
+  if (!s.local) v.findPrl();
   if (!s.local && featureOn('apps') && api.apps) api.apps.connectLogs(v.connId, s.id).then(v.addAppLogs || (() => {})).catch(() => {}); // ponytail: auto-tailed app logs
   if (!s.local) for (const ms of [3000, 10000]) setTimeout(() => { if (views.has(s.id)) paintSys(); }, ms); // OS detection finishes in the background
   pickPanel(v.panel);
@@ -6061,10 +6091,12 @@ paintAcct();
 const FEATURES = [
   { id: 'envs', label: 'Environments page', desc: 'Side menu → Environments: manage environments, groups and servers.', on: true },
   { id: 'docker', label: 'Docker', desc: 'Server page → Docker: the server\'s containers, their CPU / memory, logs and a shell.', on: true },
+  { id: 'parallels', label: 'Parallels Desktop', desc: 'Plugins → Parallels Desktop: manage virtual machines on your Macs (server page and side menu).', on: false },
   { id: 'screens', label: 'Screens', desc: 'Server page → Screens: list, create, enter, rename and end GNU screen sessions.', on: true },
   { id: 'apps', label: 'Applications', desc: 'Define applications, bind to servers, health checks, app logs & alerts', on: false },
   { id: 'vcenter', label: 'vCenter', desc: 'Side menu → vCenter: virtual machines, clones, snapshots and tasks.', on: true },
 ];
+const PLUGINS = ['vcenter', 'parallels', 'docker', 'screens', 'apps']; // listed in the app menu (main.js PLUGINS)
 const flagState = () => { try { return JSON.parse(localStorage.getItem('featureFlags')) || {}; } catch { return {}; } };
 // The EranTerm dev account sees the Feature Flags tab and gets every feature on by default (its own ticks still win).
 const DEV_ACCOUNT = 'eranterm@gmail.com';
@@ -6081,18 +6113,23 @@ function applyFeatures() {
   if (!featureOn('envs') && homeMode === 'envs') setMode('all');
   if (!featureOn('apps') && homeMode === 'apps') setMode('all');
   if (!featureOn('vcenter') && homeMode === 'vcenter') setMode('all');
+  if (!featureOn('parallels')) { if (homeMode === 'parallels') setMode('all'); if (typeof stopPrlHome === 'function') stopPrlHome(); }
+  api.plugins.state(Object.fromEntries(PLUGINS.map(id => [id, featureOn(id)])));
   api.apps?.setEnabled(featureOn('apps'));
   for (const v of views.values()) { const b = v.root.querySelector('.navitem[data-panel="sapps"]'); if (b) b.hidden = !featureOn('apps') || !!v.server.local; }
   for (const v of views.values()) { const b = v.root.querySelector('.navitem[data-panel="docker"]'); if (b) b.hidden = !featureOn('docker') || !!v.server.local; }
   for (const v of views.values()) v.paintScreensNav?.();
+  for (const v of views.values()) v.paintPrlNav?.();
 }
+function setFeature(id, on) {
+  try { localStorage.setItem('featureFlags', JSON.stringify({ ...flagState(), [id]: on })); } catch { /* not remembered */ }
+  applyFeatures();
+}
+api.plugins.onToggle((id, on) => { if (PLUGINS.includes(id)) setFeature(id, on); });
 function renderFlags() {
   $('#flagsList').replaceChildren(...FEATURES.map(f => {
     const cb = el('input', { type: 'checkbox', checked: featureOn(f.id) });
-    cb.onchange = () => {
-      try { localStorage.setItem('featureFlags', JSON.stringify({ ...flagState(), [f.id]: cb.checked })); } catch { /* not remembered */ }
-      applyFeatures();
-    };
+    cb.onchange = () => setFeature(f.id, cb.checked);
     return el('label', { className: 'row' }, cb, el('b', { textContent: f.label }), el('small', { className: 'muted', textContent: ' — ' + f.desc }));
   }));
 }

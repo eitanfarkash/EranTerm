@@ -67,6 +67,7 @@
     <a href="#logs">Logs</a>
     <a href="#metrics">Metrics &amp; alerts</a>
     <a href="#docker">Docker</a>
+    <a href="#parallels">Parallels</a>
     <a href="#screens">Screens</a>
     <a href="#deploy">Deployments</a>
     <a href="#ai">AI assistant</a>
@@ -132,6 +133,7 @@
     <li>Search by VM or folder name, or filter by power state: <b>green</b> = powered on, <b>red</b> = powered off, <b>grey</b> = suspended.</li>
     <li>Toolbar: collapse or expand all, <b>tree</b> or <b>table</b> view, favorites only (★), export to CSV, and refresh. <b>Recent Tasks</b> is under the tree.</li>
     <li>Double-click a VM’s <b>name</b> to rename it: <kbd>Enter</kbd> or clicking away saves, <kbd>Esc</kbd> cancels.</li>
+    <li>Double-click a <b>folder’s name</b> (or right-click it, <b>Rename Folder…</b>) to rename the folder.</li>
     <li>Click a VM for its details on the right (guest OS, host name and IP address come from VMware Tools).</li>
     <li><b>▶ Connect</b> (or a double-click on the row, outside the name) opens the saved server that has the VM’s address; if there is none, the New connection window opens filled in. <b>Add as server…</b> only saves it.</li>
   </ul>
@@ -139,7 +141,7 @@
   <h3>Actions on a VM, a folder or a selection</h3>
   <ul>
     <li><b>Right-click a VM</b>: Power on, Shut down guest OS, Restart guest OS, Suspend, Reset, Power off, rename the VM or its guest OS, snapshots, and cloning.</li>
-    <li><b>Right-click a folder</b>: the power and guest actions, Take snapshot, Revert to Latest Snapshot, Delete All Snapshots, Rename Guest OS, Customize Guest OS, Add as Servers and Export to CSV, for every VM under it, subfolders included.</li>
+    <li><b>Right-click a folder</b>: the power and guest actions, Take snapshot, Revert to Latest Snapshot, Delete All Snapshots, Rename Folder, Rename Guest OS, Customize Guest OS, Add as Servers and Export to CSV, for every VM under it, subfolders included.</li>
     <li><b>Select several VMs</b> with <kbd>Cmd</kbd>/<kbd>Ctrl</kbd>-click and <kbd>Shift</kbd>-click, then right-click one of them: the folder’s menu, for the selection only. A selection stays within one vCenter.</li>
     <li><b>Add as Servers…</b> (folder or selection) reads the VMs’ details, then opens the server form for them, subfolders included: pick the <b>Location</b> and login, then <b>Save</b>. Type follows each VM’s OS (SSH, or RDP for Windows), names follow the VMs, and the address is the VM’s IP (else its host name, else its VM name). If some servers already exist, choose <b>Keep both</b>, <b>Replace</b> or <b>Keep original</b>.</li>
     <li>Power and guest actions skip VMs they don’t apply to (e.g. Power on skips those already on). Anything that stops a VM or loses data asks first. Actions are written to the <a href="#logs">Action Log</a>.</li>
@@ -325,6 +327,19 @@ journalctl -u {{service}} -n {{lines}} --no-pager</code></pre>
     <li>Maintenance actions: <b>Clear cache / buffers</b>, <b>Clean disk</b> (temp files and old logs), and ending a process. These need root, so the user needs passwordless sudo or a saved password.</li>
   </ul>
 
+  <h2 id="parallels">Parallels</h2>
+  <ul>
+    <li>Switch it on with <b>Plugins → Parallels Desktop</b> in the application menu. The same menu switches vCenter, Docker, GNU Screen and Applications.</li>
+    <li>It needs Parallels Desktop <b>Pro or Business</b> on the Mac (they include <code>prlctl</code>), Remote Login, and a server entry for the macOS user who owns the virtual machines.</li>
+    <li><b>▣ Parallels</b> appears in that Mac's side menu, and in the home side menu, which lists every such Mac together.</li>
+    <li>Each row has icon buttons (hover for the name): start / resume, shut down, restart, suspend, clone, snapshots, edit, and <b>⋯</b> (force stop, add as server, Screen Sharing, convert to template, delete).</li>
+    <li><b>＋ New VM</b> copies a template or a stopped virtual machine, with optional CPU, memory and network. Delete asks you to type the name.</li>
+    <li>A copy gets a new VM ID and network address. <b>Unique identity</b> also starts it and, through Parallels Tools, sets its own computer name, SSH host keys and (Linux) machine ID. It does not change a Mac's serial number / hardware UUID or a Windows SID.</li>
+    <li>Each Mac's line shows the memory and CPUs given to running virtual machines, and its free disk: orange / red above 75% / 90% of the memory, above 1× / 1.5× the cores, under 50 / 20 GB free. Starting or creating a virtual machine that would reach red asks first.</li>
+    <li>Add as server and Screen Sharing need the virtual machine on <b>Bridged</b> networking. macOS allows two running macOS virtual machines per Mac.</li>
+    <li>Cmd-click or Shift-click selects several, to start, shut down or suspend them together.</li>
+  </ul>
+
   <h2 id="docker">Docker</h2>
   <ul>
     <li><b>🐳 Docker</b> in a server's side menu lists its containers each time you open it: name and image, status (with <i>healthy</i> / <i>unhealthy</i> when the container has a health check), published ports, CPU and memory. CPU and memory appear a moment after the list. CPU is the share of the whole server (0–100%); <code>docker stats</code> itself counts each CPU as 100%, so hover the CPU cell for that figure and the number of CPUs in use.</li>
@@ -388,6 +403,7 @@ journalctl -u {{service}} -n {{lines}} --no-pager</code></pre>
   <h3>Keep alive</h3>
   <ul>
     <li>Turn background checks on or off for all servers, and set how often they run (seconds, default 60), on one line.</li>
+    <li><b>Stay awake after lock</b> (minutes, default 60, 0 = off): locking the screen lets the Mac go to sleep, and sleep closes every SSH session. While you have SSH sessions open, EranTerm keeps the Mac awake this long after you lock it, so your sessions are still there when you come back. The display still turns off. Unlocking, or closing your last session, ends it early. Closing the lid still puts the Mac to sleep.</li>
   </ul>
   <h3>Updates</h3>
   <ul>
