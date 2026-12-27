@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { fingerprint } = require('./vcenter');
-const { createFolder, moveInto, parseXml, list, run, recentTasks, closeFeeds } = require('./vsnap');
+const { counts, createFolder, moveInto, parseXml, list, run, recentTasks, closeFeeds } = require('./vsnap');
 
 const envelope = body => `<?xml version="1.0" encoding="UTF-8"?><soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"><soapenv:Body>${body}</soapenv:Body></soapenv:Envelope>`;
 const val = xml => envelope(`<RetrievePropertiesExResponse xmlns="urn:vim25"><returnval><objects><obj type="x">1</obj><propSet><name>p</name><val>${xml}</val></propSet></objects></returnval></RetrievePropertiesExResponse>`);
@@ -27,7 +27,11 @@ async function fakeVcenter(t) {
         if (!body.includes('<password>p&#38;w</password>')) return res.writeHead(500).end(envelope('<soapenv:Fault><faultstring>Cannot complete login</faultstring></soapenv:Fault>'));
         return res.writeHead(200, { 'Set-Cookie': 'vmware_soap_session="s1"; Path=/' }).end(envelope('<LoginResponse/>'));
       }
+      const obj = (id, snaps) => `<objects><obj type="VirtualMachine">${id}</obj>${snaps ? `<propSet><name>snapshot</name><val><rootSnapshotList>${snaps}</rootSnapshotList></val></propSet>` : ''}</objects>`;
+      const page = (method_, xml) => res.end(envelope(`<${method_}Response><returnval>${xml}</returnval></${method_}Response>`));
+      if (method === 'ContinueRetrievePropertiesEx') return page(method, obj('vm-2', node('snapshot-9', 'only')));
       if (method === 'RetrievePropertiesEx') {
+        if (body.includes('<pathSet>snapshot</pathSet></propSet><objectSet><obj type="VirtualMachine">vm-1</obj></objectSet><objectSet>')) return page(method, `<token>1</token>${obj('vm-1', node('snapshot-1', 'base', `<childSnapshotList>${node('snapshot-2', 'patched')}</childSnapshotList>`))}${obj('vm-none')}`);
         if (body.includes('TraversalSpec')) return res.end(envelope(`<RetrievePropertiesExResponse><returnval><objects><obj type="Task">task-9</obj><propSet><name>info</name><val><name>PowerOnVM_Task</name><entityName>web1</entityName><state>running</state><progress>40</progress><reason><userName>VSPHERE\\eran</userName></reason><queueTime>2026-12-24T10:00:00Z</queueTime></val></propSet></objects></returnval></RetrievePropertiesExResponse>`));
         if (body.includes('<pathSet>guest</pathSet>')) return res.end(val(`<toolsRunningStatus>${body.includes('vm-off') ? 'guestToolsNotRunning' : 'guestToolsRunning'}</toolsRunningStatus><guestFamily>${body.includes('vm-win') ? 'windowsGuest' : 'linuxGuest'}</guestFamily>`));
         if (body.includes('<pathSet>config.uuid</pathSet>')) return res.end(val('4225e1a3-1111-2222-3333-44ab3fa9c21b'));
@@ -57,6 +61,13 @@ test('lists the snapshot tree', async t => {
     [['snapshot-1', 'base', 0, false, true, 'a & b'], ['snapshot-2', 'patched', 1, true, true, 'a & b']]);
   assert.strictEqual(seen.at(-1).method, 'Logout');
   assert.strictEqual(seen.at(-1).cookie, 'vmware_soap_session="s1"');
+});
+
+test('counts the snapshots of many VMs in one query, following pages', async t => {
+  const { vc, seen } = await fakeVcenter(t);
+  assert.deepStrictEqual(await counts(vc, 'p&w', ['vm-1', 'vm-none']), { 'vm-1': 2, 'vm-2': 1 });
+  assert.deepStrictEqual(seen.map(s => s.method), ['Login', 'RetrievePropertiesEx', 'ContinueRetrievePropertiesEx', 'Logout']);
+  assert.match(seen[1].body, />vm-1<\/obj>.*>vm-none<\/obj>/);
 });
 
 test('takes a snapshot with memory, and reports per VM', async t => {

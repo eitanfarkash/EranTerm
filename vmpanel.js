@@ -157,11 +157,16 @@ function initVcenter(root) {
   }
   // Signs in and reads the tree; what is on screen stays until the new one arrives.
   async function fetchTree(vc) {
-    const d = { key: JSON.stringify(vc), tree: data.get(vc.id)?.tree, loading: true };
+    const d = { key: JSON.stringify(vc), tree: data.get(vc.id)?.tree, snaps: data.get(vc.id)?.snaps, loading: true };
     data.set(vc.id, d);
     try { d.tree = await api.vcenter.tree(vc.id); } catch (e) { d.error = cleanErr(e); d.tree = null; }
     d.loading = false;
-    if (data.get(vc.id) === d) paint(); // not replaced by a newer load
+    if (data.get(vc.id) !== d) return; // replaced by a newer load
+    paint();
+    if (!d.tree) return;
+    // after the tree is on screen, so counting never delays it; without an answer the numbers just stay away
+    try { d.snaps = await api.vcenter.snapCounts(vc.id, d.tree.flatMap(vcAll).map(v => v.id)); } catch (e) { return console.warn(cleanErr(e)); }
+    if (data.get(vc.id) === d) paint();
   }
   const reload = vc => { fetchTree(vc); paint(); };
 
@@ -252,19 +257,22 @@ function initVcenter(root) {
   const isSel = (vc, v) => sel?.vcId === vc.id && sel.vm.id === v.id;
 
   function vmRow(vc, v, depth) {
-    const on = v.power === 'POWERED_ON';
+    const on = v.power === 'POWERED_ON', snaps = data.get(vc.id)?.snaps?.[v.id] || 0;
+    const snapBtn = tiBtn('camera', snaps ? `Snapshots (${snaps})` : 'Snapshots', () => snapshotList(vc, v), 'icon vcSnap');
+    if (snaps) snapBtn.append(el('span', { className: 'prlbadge', textContent: snaps > 99 ? '99+' : snaps }));
     const tr = el('tr', { className: 'srow' + (isSel(vc, v) || picked.has(keyOf(vc, v)) ? ' sel' : '') },
       el('td', { className: 'state' }, el('span', { className: `av ${VC_DOT[v.power] || 'none'}`, title: VC_POWER[v.power] || v.power })),
       el('td', { className: 'sname' }, el('span', { className: 'vcdot' }, el('span', { className: `av ${VC_DOT[v.power] || 'none'}`, title: VC_POWER[v.power] || v.power })),
         el('span', { className: 'sico' }, tiSvg('device-desktop')),
         el('b', { textContent: v.name, title: 'Double-click to rename',
           onclick: e => { if (e.detail === 2 && !(e.metaKey || e.ctrlKey || e.shiftKey)) { e.stopPropagation(); editName(vc, v, e.currentTarget); } } }),
-        el('small', { className: 'ip mono', textContent: vcSize(v) })),
+        el('small', { className: 'ip mono', textContent: [vcSize(v), snaps && `${snaps} snapshot${snaps === 1 ? '' : 's'}`].filter(Boolean).join(' · ') })),
       el('td', { textContent: VC_POWER[v.power] || v.power }),
       el('td', { textContent: v.cpu ?? '' }),
       el('td', { textContent: v.memMB == null ? '' : `${+(v.memMB / 1024).toFixed(1)} GB` }),
       el('td', { className: 'r actions' },
         ...(on ? [tiBtn('refresh', VC_ACTIONS.reboot[0], () => run(vc, v, 'reboot')), iconBtn('⏻', VC_ACTIONS.shutdown[0], () => run(vc, v, 'shutdown'))] : []),
+        snapBtn,
         favBtn(keyOf(vc, v)),
         tiBtn('plus', 'Add as server', () => asServer(vc, v, false)),
         on ? iconBtn('▶ Connect', 'Connect to the server with this address, or add it', () => asServer(vc, v, true), 'primary conn')

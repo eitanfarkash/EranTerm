@@ -4,7 +4,10 @@ const PATH_FIX = 'PATH="$PATH:/usr/local/bin"; ';
 const HAS_CMD = PATH_FIX + 'command -v prlctl';
 // One round trip for a whole host: VMs, templates, free disk (KB) of the home volume, CPU count and RAM bytes.
 const SEP = '@@eranterm@@';
-const HOST_CMD = `${PATH_FIX}prlctl list -a -i -j && echo ${SEP} && prlctl list -a -t -i -j && echo ${SEP} && df -k "$HOME" | tail -1; echo ${SEP}; sysctl -n hw.ncpu hw.memsize`;
+// Snapshot counts come from each VM's Snapshots.xml (one line per snapshot with a guid): prlctl snapshot-list takes
+// about a second per VM. Parallels' own file format, so a VM whose file can't be read just shows no number.
+const SNAP_COUNTS = `sed -n 's/^[[:space:]]*"Home": *"\\(.*\\)".*/\\1/p' | sed 's#\\\\/#/#g' | while IFS= read -r h; do printf '%s %s\\n' "$(grep -c 'SavedStateItem guid="{' "\${h%/}/Snapshots.xml" 2>/dev/null)" "$h"; done`;
+const HOST_CMD = `${PATH_FIX}v=$(prlctl list -a -i -j) && t=$(prlctl list -a -t -i -j) && printf '%s\\n' "$v" ${SEP} "$t" ${SEP} && df -k "$HOME" | tail -1; echo ${SEP}; sysctl -n hw.ncpu hw.memsize; echo ${SEP}; printf '%s\\n' "$v" "$t" | ${SNAP_COUNTS}`;
 
 const ID_RE = /^\{?[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\}?$/i;
 // VM and snapshot names go on a command line inside single quotes: no quotes or slashes, and never read as an option.
@@ -35,6 +38,17 @@ function setCmds(ref, { cpus, memMB, net }) {
   return out;
 }
 
+// Free text for Parallels' Description field, single-quoted for the shell. Parallels keeps one line, and ignores an
+// empty value: a single space is what clears the field.
+const text = v => `'${(String(v ?? '').replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 1000) || ' ').replace(/'/g, "'\\''")}'`;
+
+// Snapshot names are free text (the default has a date: / , :), so quoted rather than limited like VM names.
+const snapName = v => {
+  const t = String(v ?? '').trim();
+  if (!t || t.length > 80 || t.startsWith('-') || /[\x00-\x1f\x7f]/.test(t)) throw new Error('A snapshot name needs 1 to 80 characters and cannot start with "-".');
+  return `'${t.replace(/'/g, "'\\''")}'`;
+};
+
 // What an operation runs, in order.
 function commands(op, a = {}) {
   if (Object.hasOwn(ACTIONS, op)) return [actionCmd(op, a.id)];
@@ -43,9 +57,10 @@ function commands(op, a = {}) {
     return [prl(`clone ${id(a.source)} --name ${ref}`), ...setCmds(ref, a), ...(a.start ? [prl(`start ${ref}`)] : [])];
   }
   if (op === 'edit') return [...setCmds(id(a.id), a), ...(a.name ? [prl(`set ${id(a.id)} --name ${name(a.name)}`)] : [])];
+  if (op === 'describe') return [prl(`set ${id(a.id)} --description ${text(a.text)}`)];
   if (op === 'delete') return [prl(`delete ${id(a.id)}`)];
   if (op === 'template') return [prl(`set ${id(a.id)} --template ${a.on ? 'on' : 'off'}`)];
-  if (op === 'snapTake') return [prl(`snapshot ${id(a.id)} --name ${name(a.name)}`)];
+  if (op === 'snapTake') return [prl(`snapshot ${id(a.id)} --name ${snapName(a.name)}`)];
   if (op === 'snapRevert') return [prl(`snapshot-switch ${id(a.id)} --id ${id(a.snap)}`)];
   if (op === 'snapDelete') return [prl(`snapshot-delete ${id(a.id)} --id ${id(a.snap)}`)];
   throw new Error(`Unknown action: ${op}`);
@@ -72,10 +87,27 @@ const powerCmd = (ref, what) => prl(`${what} ${name(ref)}`);
 
 const snapListCmd = vm => `${PATH_FIX}prlctl snapshot-list ${id(vm)} -j`;
 
+// Server info: the Mac, then (only for a running guest with Parallels Tools) the guest.
+const MAC_INFO_CMD = `system_profiler SPHardwareDataType | grep -E 'Model Name|Model Identifier|Chip|Processor Name'; sw_vers; echo "Host name: $(hostname)"`;
+const guestInfoCmd = (vm, os) => `${PATH_FIX}prlctl exec ${id(vm)} ${/^win/.test(os) ? 'cmd /c "ver & hostname"'
+  : os === 'macosx' ? "'sw_vers -productVersion; sw_vers -buildVersion; hostname'"
+    : `'. /etc/os-release; echo "$PRETTY_NAME"; uname -r; hostname'`}`;
+function parseMacInfo(out) {
+  const get = k => new RegExp(`^\\s*${k}:\\s*(.+?)\\s*$`, 'm').exec(String(out))?.[1] || '';
+  return { model: get('Model Name'), modelId: get('Model Identifier'), chip: get('Chip') || get('Processor Name'),
+    macos: get('ProductVersion'), build: get('BuildVersion'), hostName: get('Host name') };
+}
+function parseGuestInfo(out, os) {
+  const l = String(out).split('\n').map(x => x.trim()).filter(Boolean);
+  if (/^win/.test(os)) return { version: l[0] || '', hostName: l[1] || '' };
+  if (os === 'macosx') return { version: l[0] ? `macOS ${l[0]} (${l[1] || ''})` : '', hostName: l[2] || '' };
+  return { version: l[0] ? `${l[0]}${l[1] ? `, kernel ${l[1]}` : ''}` : '', hostName: l[2] || '' };
+}
+
 function parseVm(v) {
   const hw = v.Hardware || {}, state = String(v.State || '').toLowerCase();
   return {
-    id: String(v.ID || ''), name: String(v.Name || ''), os: String(v.OS || ''), state,
+    id: String(v.ID || ''), name: String(v.Name || ''), desc: String(v.Description || ''), os: String(v.OS || ''), state,
     ip: (v.Network?.ipAddresses || []).filter(a => a.type === 'ipv4').map(a => a.ip).join(', '),
     net: String(hw.net0?.type || ''), cpus: Number(hw.cpu?.cpus) || null, memMB: parseInt(hw.memory?.size, 10) || null,
     tools: String(v.GuestTools?.state || ''), actions: BY_STATE[state] || [],
@@ -86,11 +118,15 @@ const json = s => JSON.parse(String(s || '').trim() || '[]');
 const parseList = out => json(out).map(parseVm).sort((a, b) => (a.state === 'running' ? 0 : 1) - (b.state === 'running' ? 0 : 1) || byName(a, b));
 
 function parseHost(out) {
-  const [vms, templates, df, sys] = String(out).split(SEP);
+  const [vms, templates, df, sys, counts] = String(out).split(SEP);
+  const snaps = new Map(String(counts || '').split('\n').map(l => /^(\d+) (.+)$/.exec(l.trim())).filter(Boolean).map(x => [x[2], Number(x[1])]));
+  const list = [...json(vms), ...json(templates)];
+  // raw: everything Parallels reports about the VM, for the row's info section
+  const withSnaps = m => { const raw = list.find(x => x.ID === m.id); return { ...m, snaps: snaps.get(raw?.Home) || 0, raw }; };
   const [cpus, mem] = String(sys || '').trim().split('\n').map(Number);
   const freeKB = Number(String(df || '').trim().split(/\s+/)[3]);
   return {
-    vms: parseList(vms), templates: json(templates).map(parseVm).sort(byName),
+    vms: parseList(vms).map(withSnaps), templates: json(templates).map(parseVm).sort(byName).map(withSnaps),
     freeGB: freeKB ? Math.round(freeKB / 1048576) : null, cpus: cpus || null, memGB: mem ? Math.round(mem / 1073741824) : null,
   };
 }
@@ -102,4 +138,4 @@ function parseSnapshots(out) {
     .sort((a, b) => a.date.localeCompare(b.date));
 }
 
-module.exports = { HAS_CMD, HOST_CMD, SEP, commands, actionCmd, identityScript, identityCmd, readyCmd, powerCmd, snapListCmd, parseList, parseHost, parseSnapshots };
+module.exports = { MAC_INFO_CMD, guestInfoCmd, parseMacInfo, parseGuestInfo, HAS_CMD, HOST_CMD, SEP, commands, actionCmd, identityScript, identityCmd, readyCmd, powerCmd, snapListCmd, parseList, parseHost, parseSnapshots };

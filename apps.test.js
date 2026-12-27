@@ -214,13 +214,15 @@ test('assign rules: IPs, CIDR, ranges, names, OS; categories AND, entries OR', (
 
 test('registry: Windows only, shows values, warns on failed checks and on changes', () => {
   const type = { registry: [{ id: 'r', name: 'App', key: 'Computer\\HKLM\\SOFTWARE\\Acme\\', values: [
-    { value: 'Version', op: 'gte', expect: '2.10' }, { value: 'InstallDir' }, { value: 'Mode', op: 'eq', expect: 'Prod' }] },
+    { value: 'Version', alias: 'Agent version', op: 'gte', expect: '2.10' }, { value: 'InstallDir' }, { value: 'Mode', op: 'eq', expect: 'Prod' }] },
     { id: 'all', key: 'HKCU:\\Software\\Acme', values: [] }] };
   assert.deepEqual(resolve({}, type, amzn).registry, []);
   const cfg = resolve({}, type, winSrv);
   assert.equal(cfg.registry[0].key, 'HKEY_LOCAL_MACHINE\\SOFTWARE\\Acme');
   assert.equal(cfg.registry[1].key, 'HKEY_CURRENT_USER\\Software\\Acme');
   assert.match(checkScript(cfg, {}, 'windows'), /RegKey 'HKEY_LOCAL_MACHINE\\SOFTWARE\\Acme' @\('Version','InstallDir','Mode'\)/);
+  assert.deepEqual([cfg.registry[0].name, cfg.registry[1].name, cfg.registry[1].alias], ['App', 'Acme', '']); // unnamed: the folder name
+  assert.match(checkScript(cfg, {}, 'windows'), /DoNotExpandEnvironmentNames/);
   const out = v => `@@REG:r@@\r\n{"found":true,"values":{"version":"${v}","Mode":"prod"},"subkeys":[]}\r\n@@REG:all@@\r\n{"found":true,"values":{"":"x"},"subkeys":["Sub"]}\r\n`;
   const ok = evaluate(undefined, parseCheck(out('2.10'), cfg), cfg);
   assert.equal(ok.info.status, 'up');
@@ -228,6 +230,42 @@ test('registry: Windows only, shows values, warns on failed checks and on change
   assert.deepEqual([ok.info.registry[1].rows[0].name, ok.info.registry[1].subkeys], ['(Default)', ['Sub']]);
   const bad = evaluate(ok.info, parseCheck(out('2.9'), cfg), cfg);
   assert.equal(bad.info.status, 'degraded');
-  assert.ok(bad.events.some(e => e.level === 'warn' && e.title === 'Registry Version'));
+  assert.ok(bad.events.some(e => e.level === 'warn' && e.title === 'Registry Agent version'));
   assert.equal(evaluate(bad.info, parseCheck(out('2.9'), cfg), cfg).events.length, 0);
+});
+
+test('name and version: each from its own sources, nothing when not defined', () => {
+  const type = { path: [{ value: '/opt/a' }],
+    appName: { reg: { key: 'HKLM\\SOFTWARE\\Acme' }, file: { path: [{ value: '{app}/app.conf' }], regex: '^name=(.+)$' } },
+    version: { reg: { key: 'HKLM\\SOFTWARE\\Acme', regex: '\\d+\\.\\d+' }, url: { url: 'http://localhost:8080/v' } } };
+  const lin = resolve({}, type, ubuntu), win = resolve({}, type, winSrv);
+  assert.equal(lin.nameFile.path, '/opt/a/app.conf');
+  assert.match(checkScript(lin, {}, 'linux'), /@@NFILE@@; head -c 65536 '\/opt\/a\/app.conf'/);
+  assert.match(checkScript(win, {}, 'windows'), /RegKey 'HKEY_LOCAL_MACHINE\\SOFTWARE\\Acme'\n/);
+  assert.match(checkScript(win, {}, 'windows'), /RegKey 'HKEY_LOCAL_MACHINE\\SOFTWARE' @\('Acme'\)/);
+  const a = parseCheck('@@NFILE@@\nname=Acme Agent\n@@VURL@@\n9.9\n', lin);
+  assert.deepEqual([a.appName, a.version], ['Acme Agent', '9.9']);
+  const b = parseCheck('@@VREG@@\n{"found":true,"values":{"wixBundleVersion":"24.1.443.1","ProtocolName":"x"}}\n@@NREG@@\n{"found":true,"values":{"DisplayName":"Acme"}}\n@@VURL@@\n9.9\n', win);
+  assert.deepEqual([b.appName, b.version], ['Acme', '24.1']);
+  assert.equal(evaluate(undefined, b, win).info.appName, 'Acme');
+  const none = parseCheck('@@HTTP@@\n200\n@@BODY@@\nhello\n', resolve({}, { http: { url: 'http://x' } }, ubuntu));
+  assert.deepEqual([none.appName, none.version], [undefined, null]);
+  // the path ends with the value's name; a value saved apart by an earlier build still works
+  const full = resolve({}, { version: { reg: { key: 'HKLM\\SOFTWARE\\Acme', value: 'Build' } } }, winSrv);
+  assert.equal(full.versionReg.key, 'HKEY_LOCAL_MACHINE\\SOFTWARE\\Acme\\Build');
+  assert.equal(parseCheck('@@VREG@@\n{"found":false,"values":{}}\n@@VREGP@@\n{"found":true,"values":{"Build":"7.1"}}\n', full).version, '7.1');
+});
+
+test('version per OS: every source takes its row for the server; earlier shapes are upgraded', () => {
+  const linux = [{ os: 'linux' }], windows = [{ os: 'windows' }];
+  const type = { version: {
+    reg: [{ value: 'HKLM\\SOFTWARE\\Acme', regex: 'r' }],
+    file: [{ when: windows, value: 'C:\\app.ini', regex: 'w' }, { when: linux, value: '/etc/app.conf', regex: 'l' }],
+    url: [{ when: linux, value: 'http://localhost/l' }] } };
+  const lin = resolve({}, type, ubuntu), win = resolve({}, type, winSrv);
+  assert.deepEqual([lin.versionFile, win.versionFile], [{ path: '/etc/app.conf', regex: 'l' }, { path: 'C:\\app.ini', regex: 'w' }]);
+  assert.deepEqual([lin.versionReg, win.versionReg.regex, lin.versionUrl.url, win.versionUrl], [undefined, 'r', 'http://localhost/l', undefined]);
+  const old = A.upgradeType({ version: { command: [{ value: 'c' }], regex: 'x', reg: { key: 'HKLM\\A', value: 'Build' }, url: { url: 'http://u', regex: 'u' } } }).version;
+  assert.deepEqual(old, { command: [{ value: 'c', regex: 'x' }], reg: [{ value: 'HKLM\\A\\Build' }], url: [{ value: 'http://u', regex: 'u' }] });
+  assert.deepEqual(A.upgradeType({ version: old }).version, old); // twice is the same
 });

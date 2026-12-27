@@ -150,6 +150,7 @@
 
   <h3>Snapshots</h3>
   <ul>
+    <li>The <b>camera</b> button on a VM opens Manage Snapshots. A badge shows how many snapshots it has; in the tree view the number is also written next to the VM’s size, and the button appears on hover.</li>
     <li><b>Take snapshot…</b>: name, description, and whether to include the virtual machine’s memory.</li>
     <li><b>Manage Snapshots…</b> (one VM) shows the snapshot tree. Each snapshot has <b>Revert</b>, <b>Edit</b> (name, description) and <b>Delete</b>; <b>Delete all</b> merges everything into the disk.</li>
     <li><b>Revert to Latest Snapshot</b> reverts each VM to its current snapshot. A VM without one is reported and left as it is.</li>
@@ -329,7 +330,9 @@ journalctl -u {{service}} -n {{lines}} --no-pager</code></pre>
 
   <h2 id="parallels">Parallels</h2>
   <ul>
-    <li>Switch it on with <b>Plugins → Parallels Desktop</b> in the application menu. The same menu switches vCenter, Docker, GNU Screen and Applications.</li>
+    <li>Switch it on with <b>Plugins → Parallels Desktop</b> in the application menu. The same menu switches vCenter, Docker, GNU Screen and Applications. All plugins are off until you tick them; your choice is kept across upgrades.</li>
+    <li>On the home page each Mac has its own <b>refresh</b> button, and the <b>trash</b> button removes it from view (the server stays). <b>Add server</b> above the list brings it back, or adds another Mac that has Parallels. <b>Click a row</b> to open the VM's information (with <b>Copy all</b>); click it again to close. ⌘ / Ctrl / Shift click selects several. A number on a virtual machine's <b>snapshots</b> button says how many it has. <b>Right-click</b> a virtual machine for every action, including <b>Server info</b> (copy it all for a bug report), copying addresses and <b>Edit description</b> (Parallels' own Description field, no restart needed). The <b>screen</b> button opens that Mac's remote desktop.</li>
+    <li><b>Settings → General → Mac desktop client</b> picks what opens a Mac's screen: Screen Sharing on macOS. Windows has no built-in VNC viewer, so install TigerVNC or RealVNC Viewer (found automatically) or choose another program, and on the Mac allow VNC viewers to control the screen with a password.</li>
     <li>It needs Parallels Desktop <b>Pro or Business</b> on the Mac (they include <code>prlctl</code>), Remote Login, and a server entry for the macOS user who owns the virtual machines.</li>
     <li><b>▣ Parallels</b> appears in that Mac's side menu, and in the home side menu, which lists every such Mac together.</li>
     <li>Each row has icon buttons (hover for the name): start / resume, shut down, restart, suspend, clone, snapshots, edit, and <b>⋯</b> (force stop, add as server, Screen Sharing, convert to template, delete).</li>

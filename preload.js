@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('api', {
     move: (id, dest, items) => ipcRenderer.invoke('vc:move', id, dest, items), // items: [{ id, name, folder }]
     createFolder: (id, parent, name) => ipcRenderer.invoke('vc:createFolder', id, parent, name), // → new folder id
     snapshots: (id, vm) => ipcRenderer.invoke('vc:snapshots', id, vm), // [{ id, name, description, created, memory, current, depth }]
+    snapCounts: (id, vms) => ipcRenderer.invoke('vc:snapCounts', id, vms), // { vmId: count }, VMs with snapshots only
     bulk: (id, vms, opts) => ipcRenderer.invoke('vc:bulk', id, vms, opts), // opts: { action, snapshot, name, description, memory } → [{ name, error }]
     tasks: ids => ipcRenderer.invoke('vc:tasks', ids), // → { tasks, errors, history: on }
     history: () => ipcRenderer.invoke('vc:history'), // recorded tasks and actions, newest first
@@ -69,6 +70,8 @@ contextBridge.exposeInMainWorld('api', {
     setAvail: a => ipcRenderer.invoke('settings:setAvail', a), // { on, intervalSec, notifyApp, notifyOs, followEnv, awakeMin }
     setVcHist: p => ipcRenderer.invoke('settings:setVcHist', p), // { on, by, count, days }
     setRdpClient: c => ipcRenderer.invoke('settings:setRdpClient', c), // 'freerdp' | 'windowsapp'
+    pickVncViewer: () => ipcRenderer.invoke('settings:pickVncViewer'),
+    setVncViewer: p => ipcRenderer.invoke('settings:setVncViewer', p), // '' = system default
   },
   envs: {
     list: () => ipcRenderer.invoke('envs:list'), // { list: [{ id, key, name, color, shared, builtin, readOnly, vars }], groups: { name: envId }, parents: { name: parent group } }
@@ -180,6 +183,7 @@ contextBridge.exposeInMainWorld('api', {
     run: (connId, op, args) => ipcRenderer.invoke('parallels:run', connId, op, args),
     snapshots: (connId, id) => ipcRenderer.invoke('parallels:snapshots', connId, id),
     screen: ip => ipcRenderer.invoke('parallels:screen', ip),
+    info: (connId, vm, os, guest) => ipcRenderer.invoke('parallels:info', connId, vm, os, guest),
     identity: (connId, name, os, keepRunning) => ipcRenderer.invoke('parallels:identity', connId, name, os, keepRunning),
   },
   screens: {

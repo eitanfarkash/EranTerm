@@ -1649,11 +1649,20 @@ const DESKTOP = {
   unix: ['🖥 VNC', 'Open the desktop with Screen Sharing (needs a VNC server on port 5900)'],
   '': ['🖥 Desktop', 'Open the remote desktop: RDP for Windows, Screen Sharing for macOS/Linux (detects the OS over SSH)'],
 };
+let vncPick = ''; // Settings → General → Mac desktop client: chosen program, saved on OK
+function paintVnc() {
+  $('#settingsForm').elements.vncClient.value = vncPick ? 'custom' : 'default';
+  $('#vncHint').textContent = vncPick || (IS_MAC ? '' : 'Uses TigerVNC, RealVNC Viewer or TightVNC when installed. On the Mac, allow VNC viewers to control the screen with a password (Sharing → Screen Sharing).');
+}
+$('#settingsForm').elements.vncClient.onchange = async e => {
+  vncPick = e.target.value === 'custom' ? await api.settings.pickVncViewer() || vncPick : '';
+  paintVnc();
+};
 async function openDesktop(s) {
   if (!s.os) toast(`Detecting the OS of ${s.name}…`);
   try {
     const r = await api.remote.open(s.id);
-    toast(r.os === 'windows' ? rdpMsg(s, r) : `Opening ${s.name} in Screen Sharing…` +
+    toast(r.os === 'windows' ? rdpMsg(s, r) : `Opening the screen of ${s.name}…` +
       (r.copied ? ' Password copied to clipboard (cleared in 45 s).' : ''));
     refreshServers();
   } catch (e) { toast(cleanErr(e), true); }
@@ -1981,6 +1990,7 @@ $('#serverDlg').addEventListener('close', async () => {
     }
   } catch (err) { toast(`Save failed: ${cleanErr(err)}`, true); }
   await refreshServers();
+  document.dispatchEvent(new Event('servers-saved')); // Parallels page: check a server added from there
   const s = openId && servers.find(x => x.id === openId);
   if (s) openServer(s); // shows and focuses the new tab, then connects
 });
@@ -2265,6 +2275,9 @@ async function openSettings(focusKey = false) {
     : aiSettings.rdp.installed ? 'FreeRDP is installed (Homebrew).'
     : aiSettings.rdp.brew ? 'Choosing FreeRDP installs it with Homebrew in the background (a few minutes).'
     : 'FreeRDP needs Homebrew (brew.sh), then: brew install freerdp';
+  vncPick = aiSettings.vncViewer;
+  f.elements.vncClient.options[0].textContent = IS_MAC ? 'Screen Sharing (built in)' : 'Automatic';
+  paintVnc();
   for (const id of MENU_ITEMS) f.elements['menu_' + id].checked = !menuHidden().includes(id);
   f.elements.menuStart.value = menuPref('menuStart') || (menuPref('sideFolded') === '1' ? 'folded' : 'open');
   f.elements.menuAuto.checked = menuAutoOn();
@@ -2712,6 +2725,7 @@ $('#settingsForm').addEventListener('submit', async e => {
     }
     const vh = { on: f.vcHistOn.checked, ...histPolicy({ by: f.vcHistBy.value, count: f.vcHistCount.value, days: f.vcHistDays.value }) };
     if (JSON.stringify(vh) !== JSON.stringify(aiSettings.vcHist)) await api.settings.setVcHist(vh);
+    if (vncPick !== aiSettings.vncViewer) await api.settings.setVncViewer(vncPick);
     if (f.rdpClient.value !== aiSettings.rdp.client) {
       const r = await api.settings.setRdpClient(f.rdpClient.value);
       if (r.installing) toast('Installing FreeRDP in the background. You will get a notification when it is ready.');
@@ -4512,6 +4526,24 @@ async function openServer(s, { place = true } = {}) { // place: false = keep the
     toast(`${s.name} assigned to ${free.find(a => a.id === id).name}. Checking it…`); // the save queues a check of this server only
     v.paintApps();
   }
+  // Registry section of a card: a sub section per folder (click its name to copy), its values with an info button each.
+  const regInfo = new Set(); // open info notes, kept across repaints
+  let cardSize = null; // the size picked on this page; until then: large for a single application, else the remembered one
+  function regSection(appId, list) {
+    if (!list?.length) return null;
+    return el('div', { className: 'sareg' }, el('h6', { textContent: 'Registry' }), ...list.map(g => el('div', { className: 'saregf' },
+      el('button', { className: 'linkbtn saregn', textContent: `📁 ${g.name}`, title: `Copy the folder path\n${g.key}`, onclick: () => copyText(g.alias ? `${g.alias}: ${g.key}` : g.key) }),
+      g.found ? null : el('span', { className: 'saproc bad', textContent: 'key not found' }),
+      el('div', { className: 'saprocs' },
+        ...g.rows.map((x, n) => {
+          const id = `${appId}/${g.key}/${n}`, note = el('div', { className: 'saregi mono', hidden: !regInfo.has(id) },
+            el('div', { textContent: `Path: ${g.key}` }), el('div', { textContent: `Name: ${x.name}` }), el('div', { textContent: `Value: ${x.value ?? '(missing)'}` }));
+          return el('div', { className: 'saregv' },
+            el('span', { className: 'saproc ' + (!x.ok ? 'bad' : x.op ? 'ok' : '') }, el('b', { textContent: x.alias || x.name }), ` = ${x.value ?? '—'}`),
+            iconBtn('i', 'Full path and value', () => { note.hidden = !note.hidden; regInfo[note.hidden ? 'delete' : 'add'](id); }, 'dinfo'), note);
+        }),
+        ...g.subkeys.map(k => el('span', { className: 'saproc', textContent: `📁 ${k}` }))))));
+  }
   v.paintApps = async () => {
     if (!featureOn('apps') || s.local || q('.panel.sapps').hidden) return; // painted when shown
     const doc = await api.apps.list().catch(() => null) || { apps: [], types: [], lists: [] };
@@ -4524,11 +4556,13 @@ async function openServer(s, { place = true } = {}) { // place: false = keep the
     q('.sacheck').onclick = () => checkApps(mine.map(a => a.id));
     q('.saassign').onclick = () => assignApp(doc, mine);
     // Card size: compact grid or large cards with more details; remembered for every server (localStorage saSize).
-    const big = (() => { try { return localStorage.getItem('saSize') === 'large'; } catch { return false; } })();
+    const single = mine.length === 1;
+    const big = (cardSize || (single ? 'large' : (() => { try { return localStorage.getItem('saSize'); } catch { return null; } })())) === 'large';
     q('.sacards').classList.toggle('big', big);
+    q('.sacards').classList.toggle('one', single); // a single large card takes the whole width
     for (const b of q('.sasize').children) {
       b.classList.toggle('on', (b.dataset.sz === 'large') === big);
-      b.onclick = () => { try { localStorage.setItem('saSize', b.dataset.sz); } catch { /* not remembered */ } v.paintApps(); };
+      b.onclick = () => { cardSize = b.dataset.sz; try { localStorage.setItem('saSize', b.dataset.sz); } catch { /* not remembered */ } v.paintApps(); };
     }
     // Card: status header, metric tiles (colored by health), details, log chips.
     const tile = (k, val, tone = '') => el('div', { className: 'satile ' + tone }, el('span', { textContent: k }), el('b', { textContent: val ?? '—' }));
@@ -4536,14 +4570,14 @@ async function openServer(s, { place = true } = {}) { // place: false = keep the
     q('.sacards').replaceChildren(...(mine.length ? mine.map(a => {
       const i = cur.appInfo?.[a.id] || {}, logs = [...lg.app.values()].filter(l => l.appId === a.id), type = doc.types.find(t => t.id === a.typeId);
       const c = { ...(type || {}), ...(a.overrides || {}) }, svcs = Object.entries(i.services || {});
-      const has = { version: !!(c.version?.command?.some(r => String(r.value).trim()) || c.version?.regex), osName: !!c.osName?.some(r => String(r.value).trim()),
+      const has = { appName: hasSource(c.appName), version: hasSource(c.version), osName: !!c.osName?.some(r => String(r.value).trim()),
         port: !!c.port, http: !!c.http?.url, processes: !!c.processes?.length, services: !!c.services?.length };
       const procs = Object.entries(i.processes || {}), lowProc = (type?.processes || []).some(p => i.processes?.[p.name] != null && i.processes[p.name] < (p.min ?? 1));
       const http = i.httpCode == null ? null : i.httpCode, httpOk = http != null && http === +(c.http?.expectCode || 200);
       const need = n => (c.processes || []).find(p => p.name === n)?.min ?? 1;
       const issues = !i.at ? [] : [i.port === false && `Port ${c.port || ''} closed`, ...procs.filter(([n, k]) => k < need(n)).map(([n, k]) => `${n}: ${k}/${need(n)} running`),
         ...svcs.filter(([, st]) => st !== 'running').map(([n, st]) => `Service ${n} ${st}`), http != null && !httpOk && `HTTP ${http}`,
-        ...(i.registry || []).flatMap(g => g.rows.filter(x => !x.ok).map(x => `Registry ${g.name}: ${x.name} ${x.value == null ? 'missing' : `= ${x.value}`}`))].filter(Boolean);
+        ...(i.registry || []).flatMap(g => g.rows.filter(x => !x.ok).map(x => `Registry ${g.name}: ${x.alias || x.name} ${x.value == null ? 'missing' : `= ${x.value}`}`))].filter(Boolean);
       const appNotes = big ? (cur.notifications || []).filter(n => n.appId === a.id).sort((x, y) => y.at - x.at).slice(0, 4) : [];
       return el('section', { className: 'sacard ' + (i.status || 'none') },
         el('header', {},
@@ -4554,6 +4588,7 @@ async function openServer(s, { place = true } = {}) { // place: false = keep the
         issues.length ? el('div', { className: 'saissues' }, ...issues.map(t => el('span', { textContent: t }))) : null,
         // Tiles only for what this application has configured (its type + this app's overrides).
         i.at ? el('div', { className: 'satiles' },
+          has.appName ? tile('Name', i.appName || null) : null,
           has.version || has.osName ? tile('Version', i.version || (i.installed?.version) || null) : null,
           has.port ? tile('Port', i.port === true ? 'Open' : i.port === false ? 'Closed' : null, i.port === true ? 'ok' : i.port === false ? 'bad' : '') : null,
           has.http ? tile('HTTP', http, http == null ? '' : httpOk ? 'ok' : 'warn') : null,
@@ -4570,12 +4605,9 @@ async function openServer(s, { place = true } = {}) { // place: false = keep the
             return el('span', { className: 'saproc ' + (ok ? 'ok' : 'bad'), title: ok ? `${k} running` : `${k} running — fewer than needed` }, el('b', { textContent: n }), big ? ` ${k}/${need(n)}` : ` (${k})`);
           }))) : null,
           svcs.length ? el('div', { className: 'sadet' }, el('span', { textContent: 'Services' }), el('span', { className: 'saprocs' }, ...svcs.map(([n, st]) =>
-            el('span', { className: 'saproc ' + (st === 'running' ? 'ok' : 'bad'), title: st }, el('b', { textContent: n }), big ? ` ${st}` : '')))) : null,
-          ...(i.registry || []).map(g => el('div', { className: 'sadet' }, el('span', { textContent: g.name, title: g.key }), el('span', { className: 'saprocs' },
-            ...(g.found ? [] : [el('span', { className: 'saproc bad', textContent: 'key not found' })]),
-            ...g.rows.map(x => el('span', { className: 'saproc ' + (!x.ok ? 'bad' : x.op ? 'ok' : ''), title: x.value ?? 'missing' }, el('b', { textContent: x.name }), ` = ${x.value ?? '—'}`)),
-            ...g.subkeys.map(k => el('span', { className: 'saproc', textContent: `📁 ${k}` }))))))
-          : el('p', { className: 'saempty', textContent: 'Not checked yet — press ⟳ to check it now.' }),
+            el('span', { className: 'saproc ' + (st === 'running' ? 'ok' : 'bad'), title: st }, el('b', { textContent: n }), big ? ` ${st}` : '')))) : null) : null,
+        regSection(a.id, i.registry),
+        i.at ? null : el('p', { className: 'saempty', textContent: 'Not checked yet — press ⟳ to check it now.' }),
         appNotes.length ? el('div', { className: 'sarecent' }, el('span', { textContent: 'Recent events' }), ...appNotes.map(n => el('div', { className: 'sanote ' + n.level, title: n.body || '' },
           el('i'), el('b', { textContent: n.title }), el('small', { textContent: agoShort(n.at) === 'now' ? 'just now' : `${agoShort(n.at)} ago` })))) : null,
         logs.length ? el('div', { className: 'salogs' }, ...logs.map(l => el('button', { className: 'salog ' + l.mode, title: l.path,
@@ -5742,7 +5774,7 @@ async function openServer(s, { place = true } = {}) { // place: false = keep the
   pickPanel(s.local ? 'term' : defaultPanel());
   show(s.id, true);
   try {
-    v.connId = await api.ssh.connect(s.id);
+    v.connId = await (prlTake(s.id) || api.ssh.connect(s.id));
   } catch (e) {
     setStatus('FAILED — click to retry', 'err');
     v.failed = true;
@@ -6090,18 +6122,19 @@ paintAcct();
 // Add a feature: put it here and tag its element data-feature="<id>"; off = hidden. Default is `on`.
 const FEATURES = [
   { id: 'envs', label: 'Environments page', desc: 'Side menu → Environments: manage environments, groups and servers.', on: true },
-  { id: 'docker', label: 'Docker', desc: 'Server page → Docker: the server\'s containers, their CPU / memory, logs and a shell.', on: true },
+  { id: 'docker', label: 'Docker', desc: 'Server page → Docker: the server\'s containers, their CPU / memory, logs and a shell.', on: false },
   { id: 'parallels', label: 'Parallels Desktop', desc: 'Plugins → Parallels Desktop: manage virtual machines on your Macs (server page and side menu).', on: false },
-  { id: 'screens', label: 'Screens', desc: 'Server page → Screens: list, create, enter, rename and end GNU screen sessions.', on: true },
+  { id: 'screens', label: 'Screens', desc: 'Server page → Screens: list, create, enter, rename and end GNU screen sessions.', on: false },
   { id: 'apps', label: 'Applications', desc: 'Define applications, bind to servers, health checks, app logs & alerts', on: false },
-  { id: 'vcenter', label: 'vCenter', desc: 'Side menu → vCenter: virtual machines, clones, snapshots and tasks.', on: true },
+  { id: 'vcenter', label: 'vCenter', desc: 'Side menu → vCenter: virtual machines, clones, snapshots and tasks.', on: false },
 ];
 const PLUGINS = ['vcenter', 'parallels', 'docker', 'screens', 'apps']; // listed in the app menu (main.js PLUGINS)
 const flagState = () => { try { return JSON.parse(localStorage.getItem('featureFlags')) || {}; } catch { return {}; } };
 // The EranTerm dev account sees the Feature Flags tab and gets every feature on by default (its own ticks still win).
 const DEV_ACCOUNT = 'eranterm@gmail.com';
 const isDevAcct = () => acctInfo.signedIn && (acctInfo.email || '').toLowerCase() === DEV_ACCOUNT;
-const featureOn = id => flagState()[id] ?? (isDevAcct() || (FEATURES.find(f => f.id === id)?.on ?? false));
+// Plugins are off until ticked, for everyone. A tick lives in localStorage (userData), which upgrades keep.
+const featureOn = id => flagState()[id] ?? (!PLUGINS.includes(id) && (isDevAcct() || (FEATURES.find(f => f.id === id)?.on ?? false)));
 function devFlags() { // after every account change: signing out of the dev account hides the tab again (unless unlocked)
   let revealed = false;
   try { revealed = localStorage.getItem('flagsRevealed') === '1'; } catch { /* not unlocked */ }
