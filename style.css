@@ -1470,6 +1470,8 @@ body.vresizing { cursor: row-resize; user-select: none; }
 .lhrow code { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 body.noLhPanel .lhpanel:not(.srv), .lhpanel[hidden] { display: none; }
 .thist.on { color: var(--accent); }
+.chi { width: 18px; height: 18px; vertical-align: middle; }
+button.thist { opacity: 1; }
 /* "+ localhost": on the tab row and at the top of the "+" tree */
 #localTab { height: 30px; font-size: 20px; gap: 5px; padding: 0 12px; color: var(--fg); }
 #localTab small { font-size: 13px; }
