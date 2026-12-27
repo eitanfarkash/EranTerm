@@ -2124,6 +2124,7 @@ dialog.apps-pick label.bcitem b { font-weight: 500; }
 .prlhead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; background: var(--panel2); }
 .prlchip { font-size: 11px; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--line2); color: var(--dim); white-space: nowrap; }
 .prlchip.warn { color: var(--warn); border-color: var(--warn); }
+.prlchip.bad { color: var(--error); border-color: var(--error); font-weight: 600; }
 .prlrow { display: grid; grid-template-columns: 10px minmax(0, 1fr) 140px auto; align-items: center; gap: 12px; padding: 8px 14px; border-top: 1px solid var(--line); }
 .prlrow:hover { background: var(--accent-dim); }
 .prlrow.picked { background: var(--accent-dim); box-shadow: inset 3px 0 var(--accent); }

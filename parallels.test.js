@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const { SEP, commands, identityScript, identityCmd, actionCmd, parseList, parseHost, parseSnapshots } = require('./parallels');
+const { prlLoad } = require('./prlpanel');
 
 const ID = 'c0642b26-84a1-4639-9619-09e4d2ac0bc0';
 const tail = c => c.replace(/^.*?; prlctl /, '');
@@ -56,4 +57,14 @@ test('identity: per OS, name checked, sent as base64', () => {
   assert.match(identityScript('win-11', 'web-1'), /Rename-Computer -NewName 'web-1'/);
   assert.throws(() => identityScript('ubuntu', "a'; reboot"));
   assert.match(identityCmd('web 1', 'ubuntu', 'web-1'), /prlctl exec 'web 1' "echo [A-Za-z0-9+/=]+ \| base64 -d \| sh" 1>&2$/);
+});
+
+test('resource levels: running and about-to-start VMs only', () => {
+  const vm = (state, cpus, gb) => ({ state, cpus, memMB: gb * 1024 });
+  const d = { memGB: 64, cpus: 20, freeGB: 190, vms: [vm('running', 8, 16), vm('suspended', 8, 32), vm('stopped', 8, 32)] };
+  const levels = (x, extra) => Object.values(prlLoad(x, extra)).map(v => v.level);
+  assert.deepStrictEqual(levels(d), ['', '', '']);
+  assert.deepStrictEqual(levels(d, [vm('stopped', 13, 33)]), ['warn', 'warn', '']); // 49 GB (77%), 21 CPUs
+  assert.deepStrictEqual(levels(d, [vm('stopped', 23, 43)]), ['bad', 'bad', '']); // 59 GB (92%), 31 CPUs
+  assert.deepStrictEqual([49, 19].map(freeGB => levels({ ...d, freeGB })[2]), ['warn', 'bad']);
 });

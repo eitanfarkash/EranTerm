@@ -27,6 +27,25 @@ function prlDisconnect() {
   prlConns.clear();
 }
 
+// What a Mac's running VMs take, plus `extra` ones about to start. Levels: '' | 'warn' (orange) | 'bad' (red).
+// Stopped and suspended VMs take nothing until they start.
+function prlLoad(d, extra = []) {
+  const on = [...d.vms.filter(m => !['stopped', 'suspended'].includes(m.state)), ...extra];
+  const memGB = on.reduce((n, m) => n + (m.memMB || 0), 0) / 1024, cpus = on.reduce((n, m) => n + (m.cpus || 0), 0);
+  const over = (v, warn, bad) => (v > bad ? 'bad' : v > warn ? 'warn' : '');
+  return {
+    mem: { used: +memGB.toFixed(1), level: d.memGB ? over(memGB / d.memGB, 0.75, 0.9) : '' },
+    cpu: { used: cpus, level: d.cpus ? over(cpus / d.cpus, 1, 1.5) : '' },
+    disk: { level: d.freeGB == null ? '' : d.freeGB < 20 ? 'bad' : d.freeGB < 50 ? 'warn' : '' },
+  };
+}
+// The load in words, only the parts at one of `levels`.
+function prlLoadText(d, load, levels) {
+  return [levels.includes(load.mem.level) && `Memory: ${load.mem.used} of ${d.memGB} GB given to running VMs.`,
+    levels.includes(load.cpu.level) && `CPU: ${load.cpu.used} CPUs given to running VMs on ${d.cpus} cores.`,
+    levels.includes(load.disk.level) && `Disk: only ${d.freeGB} GB free.`].filter(Boolean).join(' ');
+}
+
 const prlGB = mb => (mb ? `${+(mb / 1024).toFixed(1)} GB` : '');
 const prlStamp = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
 const prlBaseName = n => n.replace(/-template.*$/i, '').replace(/[-_]*\d{8}-\d{6}$/, '') || n;
@@ -118,9 +137,16 @@ function initParallels(root, { hosts, single = false }) {
     return ok;
   }
   const confirm = (title, text, ok, danger) => ask({ title, ok, danger: !!danger, body: [el('p', { className: 'hint', textContent: text })] });
+  // true: go on. Asks only when starting `extra` on this Mac would leave something in the red.
+  async function roomFor(h, extra) {
+    const text = h.data && prlLoadText(h.data, prlLoad(h.data, extra), ['bad']);
+    return !text || confirm(`${h.server.name} is short of resources`, `${text} Start anyway?`, 'Start anyway', true);
+  }
+  const STARTS = ['start', 'resume'];
   async function power(h, m, a) {
     const [, label, warn, danger] = PRL_ACTS[a];
     if (warn && !(await confirm(`${label}: ${m.name}?`, warn, label, danger))) return;
+    if (STARTS.includes(a) && !(await roomFor(h, [m]))) return;
     if (busy.has(key(h, m)) && a !== 'kill') return;
     run(h, m, a, { id: m.id }, `${label}: ${m.name} done`);
   }
@@ -129,6 +155,7 @@ function initParallels(root, { hosts, single = false }) {
     const [, label, warn, danger] = PRL_ACTS[a];
     if (!todo.length) return toast(`None of the selected virtual machines can ${label.toLowerCase()}`, true);
     if (warn && !(await confirm(`${label} ${todo.length} virtual machine(s)?`, `${warn} ${todo.map(([, m]) => m.name).join(', ')}`, label, danger))) return;
+    if (STARTS.includes(a)) for (const h of new Set(todo.map(([x]) => x))) if (!(await roomFor(h, todo.filter(([x]) => x === h).map(([, m]) => m)))) return;
     for (const [h, m] of todo) run(h, m, a, { id: m.id }, `${label}: ${m.name} done`);
     picked.clear();
     paint();
@@ -146,6 +173,8 @@ function initParallels(root, { hosts, single = false }) {
     const names = () => { const n = Math.min(Math.max(Math.trunc(count.value) || 1, 1), 10), base = nameIn.value.trim(); return Array.from({ length: n }, (_, i) => (n > 1 ? `${base}-${i + 1}` : base)); };
     let typed = false;
     const suggest = () => { const m = sources().find(x => x.id === src.value); if (!typed && m) nameIn.value = `${prlBaseName(m.name)}-${prlStamp()}`; };
+    // The copies as they would run: nothing when they are only created.
+    const added = m => (m && (start.checked || unique.checked) ? names().map(() => ({ cpus: Number(hw.cpus.value) || m.cpus, memMB: Number(hw.mem.value) || m.memMB })) : []);
     const check = () => {
       const h = cur(), m = sources().find(x => x.id === src.value);
       const taken = new Set([...h.data.vms, ...h.data.templates].map(x => x.name.toLowerCase()));
@@ -154,14 +183,15 @@ function initParallels(root, { hosts, single = false }) {
           : names().find(n => taken.has(n.toLowerCase())) ? 'That name is already in use.' : '';
       const warn = [];
       if (m?.os === 'macosx' && start.checked && h.data.vms.filter(x => x.os === 'macosx' && x.state === 'running').length + names().length > 2) warn.push('macOS allows two running macOS VMs per Mac: the extra ones will be created but not start.');
-      if (h.data.freeGB != null && h.data.freeGB < 30) warn.push(`Only ${h.data.freeGB} GB free on this Mac.`);
+      const load = prlLoad(h.data, added(m)), short = prlLoadText(h.data, load, ['warn', 'bad']);
+      if (short) warn.push(short);
       if (unique.checked && m) {
         if (m.tools === 'not_installed') warn.push('No Parallels Tools in this source: its identity cannot be changed.');
         else if (m.os === 'macosx') warn.push('The Mac serial number and hardware UUID stay the same as the source.');
         else if (/^win/.test(m.os)) warn.push('The Windows SID stays the same as the source (that needs sysprep).');
       }
       note.textContent = bad || warn.join(' ');
-      note.classList.toggle('err', !!bad);
+      note.classList.toggle('err', !!bad || Object.values(load).some(x => x.level === 'bad'));
       $('#actDlg .actOk').disabled = !!bad;
     };
     const fillSources = () => {
@@ -173,7 +203,7 @@ function initParallels(root, { hosts, single = false }) {
     macSel.onchange = () => { fillSources(); check(); };
     src.onchange = () => { suggest(); check(); };
     nameIn.oninput = () => { typed = true; check(); };
-    count.oninput = start.onchange = unique.onchange = check;
+    count.oninput = start.onchange = unique.onchange = hw.cpus.onchange = hw.mem.onchange = check;
     fillSources();
     const answer = ask({ title: 'New virtual machine', ok: 'Create', body: [el('div', { className: 'prlform' },
       single ? null : prlField('Mac', macSel), prlField('Copy of', src), prlField('Name', nameIn), prlField('How many', count),
@@ -182,7 +212,9 @@ function initParallels(root, { hosts, single = false }) {
       el('label', { className: 'row' }, start, 'Start after creating'), note)] });
     check();
     if (!(await answer)) return;
-    const h = cur(), all = names(), from = src.value, os = sources().find(x => x.id === from).os;
+    const h = cur(), all = names(), from = src.value, src_ = sources().find(x => x.id === from), os = src_.os;
+    const extra = added(src_);
+    if (extra.length ? !(await roomFor(h, extra)) : prlLoad(h.data).disk.level === 'bad' && !(await confirm(`${h.server.name} is short of disk`, `Only ${h.data.freeGB} GB free. Create anyway?`, 'Create anyway', true))) return;
     for (const name of all) {
       const job = { host: h.server.id, name };
       creating.push(job);
@@ -308,14 +340,16 @@ function initParallels(root, { hosts, single = false }) {
     const tpls = (d?.templates || []).filter(match);
     order.push(...(h.shut ? [] : vms.map(m => key(h, m))));
     const macs = d ? d.vms.filter(m => m.os === 'macosx' && m.state === 'running').length : 0;
-    const chip = (text, title, warn) => el('span', { className: 'prlchip' + (warn ? ' warn' : ''), textContent: text, title });
+    const load = d && prlLoad(d);
+    const chip = (text, title, level = '') => el('span', { className: `prlchip ${level}`, textContent: text, title });
     const head = el('div', { className: 'prlhead' },
       single ? null : prlBtn(h.shut ? 'chevron-right' : 'chevron-down', h.shut ? 'Expand' : 'Collapse', () => { h.shut = !h.shut; paint(); }),
       el('b', { textContent: h.server.name }), el('span', { className: 'muted mono', textContent: h.server.host }),
       d ? chip(`${d.vms.filter(m => m.state === 'running').length}/${d.vms.length} running`, 'Running virtual machines') : null,
-      d ? chip(`macOS ${macs}/2`, 'Apple allows two running macOS virtual machines per Mac', macs >= 2) : null,
-      d?.freeGB != null ? chip(`${d.freeGB} GB free`, 'Free disk in the home folder', d.freeGB < 30) : null,
-      d?.cpus ? chip(`${d.cpus} CPU · ${d.memGB} GB`, 'This Mac') : null,
+      d ? chip(`macOS ${macs}/2`, 'Apple allows two running macOS virtual machines per Mac', macs >= 2 ? 'warn' : '') : null,
+      d?.freeGB != null ? chip(`${d.freeGB} GB free`, 'Free disk in the home folder. Orange under 50 GB, red under 20 GB', load.disk.level) : null,
+      d?.memGB ? chip(`Memory ${load.mem.used}/${d.memGB} GB`, 'Given to running VMs. Orange over 75%, red over 90%', load.mem.level) : null,
+      d?.cpus ? chip(`CPU ${load.cpu.used}/${d.cpus}`, 'CPUs given to running VMs. Orange over the cores, red over 1.5 times', load.cpu.level) : null,
       h.loading ? el('span', { className: 'muted', textContent: d ? 'refreshing…' : 'connecting…' }) : null,
       el('span', { className: 'grow' }),
       single || !d ? null : prlBtn('plus', `New VM on ${h.server.name}`, () => createDlg(h)),
@@ -357,3 +391,5 @@ function stopPrlHome() {
   prlHome?.stop();
   prlDisconnect();
 }
+
+if (typeof module !== 'undefined') module.exports = { prlLoad };

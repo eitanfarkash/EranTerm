@@ -335,6 +335,7 @@ journalctl -u {{service}} -n {{lines}} --no-pager</code></pre>
     <li>Each row has icon buttons (hover for the name): start / resume, shut down, restart, suspend, clone, snapshots, edit, and <b>⋯</b> (force stop, add as server, Screen Sharing, convert to template, delete).</li>
     <li><b>＋ New VM</b> copies a template or a stopped virtual machine, with optional CPU, memory and network. Delete asks you to type the name.</li>
     <li>A copy gets a new VM ID and network address. <b>Unique identity</b> also starts it and, through Parallels Tools, sets its own computer name, SSH host keys and (Linux) machine ID. It does not change a Mac's serial number / hardware UUID or a Windows SID.</li>
+    <li>Each Mac's line shows the memory and CPUs given to running virtual machines, and its free disk: orange / red above 75% / 90% of the memory, above 1× / 1.5× the cores, under 50 / 20 GB free. Starting or creating a virtual machine that would reach red asks first.</li>
     <li>Add as server and Screen Sharing need the virtual machine on <b>Bridged</b> networking. macOS allows two running macOS virtual machines per Mac.</li>
     <li>Cmd-click or Shift-click selects several, to start, shut down or suspend them together.</li>
   </ul>
