@@ -66,7 +66,7 @@ contextBridge.exposeInMainWorld('api', {
     pickLogDir: cur => ipcRenderer.invoke('settings:pickLogDir', cur),
     pickKeyFile: cur => ipcRenderer.invoke('settings:pickKeyFile', cur),
     saveRecording: (name, text) => ipcRenderer.invoke('rec:save', name, text), // -> saved file path (in the logs & recordings folder)
-    setAvail: a => ipcRenderer.invoke('settings:setAvail', a), // { on, intervalSec, notifyApp, notifyOs, followEnv }
+    setAvail: a => ipcRenderer.invoke('settings:setAvail', a), // { on, intervalSec, notifyApp, notifyOs, followEnv, awakeMin }
     setVcHist: p => ipcRenderer.invoke('settings:setVcHist', p), // { on, by, count, days }
     setRdpClient: c => ipcRenderer.invoke('settings:setRdpClient', c), // 'freerdp' | 'windowsapp'
   },

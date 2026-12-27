@@ -403,6 +403,7 @@ journalctl -u {{service}} -n {{lines}} --no-pager</code></pre>
   <h3>Keep alive</h3>
   <ul>
     <li>Turn background checks on or off for all servers, and set how often they run (seconds, default 60), on one line.</li>
+    <li><b>Stay awake after lock</b> (minutes, default 60, 0 = off): locking the screen lets the Mac go to sleep, and sleep closes every SSH session. While you have SSH sessions open, EranTerm keeps the Mac awake this long after you lock it, so your sessions are still there when you come back. The display still turns off. Unlocking, or closing your last session, ends it early. Closing the lid still puts the Mac to sleep.</li>
   </ul>
   <h3>Updates</h3>
   <ul>
