@@ -191,6 +191,17 @@ function initVcenter(root) {
           el('small', { className: 'muted gn', textContent: amount(all.length) }), counts(all),
           el('span', { className: 'gacts' }, favBtn(key))));
       tr.style.setProperty('--d', depth);
+      if (depth) {
+        tr.dataset.folder = key;
+        // as on a VM's name: the first click folded the folder and redrew the row, so fold back and edit the new label
+        tr.querySelector('b').onclick = e => {
+          if (e.detail !== 2) return;
+          e.stopPropagation();
+          toggle(key);
+          editName(vc, node, root.querySelector(`#vcRows [data-folder="${CSS.escape(key)}"] b`));
+        };
+        tr.querySelector('b').title = 'Double-click to rename';
+      }
       if (depth) tr.oncontextmenu = e => { e.preventDefault(); folderMenu(vc, node); };
       out.push(tr);
       shownVms.push(...own);
@@ -353,7 +364,7 @@ function initVcenter(root) {
     if (vms.length > 1) {
       try { return await tracked(vc, vms, label, jobId => api.vcenter.bulk(vc.id, items, { ...opts, jobId })); } finally { reload(vc); }
     }
-    toast(`${label}: started on ${amount(vms.length)}`);
+    toast(`${label}: started on ${vms[0].folders ? vms[0].name : amount(vms.length)}`);
     try {
       const failed = (await api.vcenter.bulk(vc.id, items, opts)).filter(r => r.error);
       if (!failed.length) toast(`${label}: done`);
@@ -364,6 +375,7 @@ function initVcenter(root) {
 
   const folderMenu = (vc, node) => manyMenu(vc, vcAll(node), {
     where: `in ${node.name}`, what: `folder ${node.name}`, folder: node.name, favKey: `${vc.id}/${node.id}`,
+    rename: async () => applyName(vc, node, await askName(`Rename folder ${node.name}`, node.name)),
     move: () => moveToFolder(vc, [{ id: node.id, name: node.name, folder: true }], `folder ${node.name}`),
     asServers: () => asServers(vc, vcAll(node)),
     csv: () => exportVms(`vms_${node.name}`, vmLines(vc, node, pathOf(vc, node))),
@@ -378,7 +390,7 @@ function initVcenter(root) {
       csv: () => exportVms('vms_selected', dcs.flatMap(dc => vmLines(vc, dc, dc.name, chosen))),
     });
   }
-  async function manyMenu(vc, vms, { where, what, folder, csv, move, asServers, favKey }) {
+  async function manyMenu(vc, vms, { where, what, folder, csv, move, rename, asServers, favKey }) {
     const pickable = id => { const n = vms.filter(APPLIES[id]).length; return { id, label: `${VC_ACTIONS[id][0]} (${n})`, enabled: n > 0 }; };
     const pick = await api.menu(menuOrder([
       ...['start', 'stop', 'suspend', 'reset'].map(pickable),
@@ -393,6 +405,7 @@ function initVcenter(root) {
       { id: 'custom', label: `Customize Guest OS… (${vms.filter(isOff).length})`, enabled: vms.some(isOff) },
       { sep: true },
       { id: 'addServers', label: 'Add as Servers…', enabled: vms.length > 0 },
+      ...(rename ? [{ id: 'renameFolder', label: 'Rename Folder…' }] : []),
       { id: 'move', label: 'Move to Folder…', enabled: !!favKey || vms.length > 0 },
       { id: 'csv', label: 'Export to CSV' },
       ...(favKey ? [{ id: 'fav', label: favs.has(favKey) ? 'Unfavorite folder' : 'Favorite folder' }] : []),
@@ -403,6 +416,7 @@ function initVcenter(root) {
     if (pick === 'host') return renameHosts(vc, vms.filter(APPLIES.reboot), folder);
     if (pick === 'custom') return customizeGuests(vc, vms.filter(isOff));
     if (pick === 'csv') return csv();
+    if (pick === 'renameFolder') return rename();
     if (pick === 'move') return move();
     if (pick === 'addServers') return asServers();
     const snapshots = { // every VM of the folder, powered on or not
@@ -492,9 +506,10 @@ function initVcenter(root) {
   }
   function applyName(vc, v, newName) {
     if (!newName || newName === v.name) return;
-    if (newName.length > 80 || /[%/\\]/.test(newName)) return toast('A VM name has up to 80 characters, without % / \\');
+    if (newName.length > 80 || /[%/\\]/.test(newName)) return toast('A name has up to 80 characters, without % / \\');
     sel = null; // the side panel holds the old name
-    bulk(vc, [{ ...v, newName }], { action: 'renameVm' }, 'Rename VM');
+    const action = v.folders ? 'renameFolder' : 'renameVm';
+    bulk(vc, [{ ...v, newName }], { action }, v.folders ? 'Rename folder' : 'Rename VM');
   }
   // Double-click on the name, like a file in Explorer: Enter or clicking away saves, Esc cancels.
   function editName(vc, v, label) {

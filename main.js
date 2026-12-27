@@ -1689,7 +1689,7 @@ ipcMain.handle('vc:bulk', async (_e, id, vms, opts) => {
     : await vsnap.run(...vcLogin(id), list, opts, undefined, bulkProgress(opts.jobId));
   const detail = [vcById(id).name, opts.name].filter(Boolean).join(' · ');
   const renamed = new Map(list.map(v => [v.name, v.newName])); // never log opts: a rename carries the guest password
-  for (const r of out) audit({ action: `vcenter.${opts.action}`, type: 'VM', target: r.name, detail: [detail, renamed.get(r.name)].filter(Boolean).join(' → '), ...(r.error && { ok: false, error: r.error }) });
+  for (const r of out) audit({ action: `vcenter.${opts.action}`, type: opts.action === 'renameFolder' ? 'Folder' : 'VM', target: r.name, detail: [detail, renamed.get(r.name)].filter(Boolean).join(' → '), ...(r.error && { ok: false, error: r.error }) });
   return out;
 });
 
