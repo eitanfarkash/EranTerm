@@ -33,7 +33,7 @@ test('nothing found / noise before the first marker', () => {
   assert.deepStrictEqual(parseHist('motd text\n'), []);
 });
 
-test('UNIX_CMD reads the history files under $HOME', () => {
+test('UNIX_CMD reads the history files under $HOME', { skip: process.platform === 'win32' }, () => { // it runs on Unix servers only
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hist-'));
   fs.writeFileSync(path.join(home, '.bash_history'), 'uptime\nwhoami\n');
   fs.writeFileSync(path.join(home, '.zsh_history'), ': 1700000000:0;df -h\n');
