@@ -211,3 +211,23 @@ test('assign rules: IPs, CIDR, ranges, names, OS; categories AND, entries OR', (
   const doc = { lists: [], apps: [] }, set = { serverIds: ['x'], rules: { ips: ['10.0.1.0/24'] } };
   assert.deepEqual(assignedIds(doc, set, [web, db, { id: 'r', type: 'rdp', host: '10.0.1.9' }]), ['x', 'd']);
 });
+
+test('registry: Windows only, shows values, warns on failed checks and on changes', () => {
+  const type = { registry: [{ id: 'r', name: 'App', key: 'Computer\\HKLM\\SOFTWARE\\Acme\\', values: [
+    { value: 'Version', op: 'gte', expect: '2.10' }, { value: 'InstallDir' }, { value: 'Mode', op: 'eq', expect: 'Prod' }] },
+    { id: 'all', key: 'HKCU:\\Software\\Acme', values: [] }] };
+  assert.deepEqual(resolve({}, type, amzn).registry, []);
+  const cfg = resolve({}, type, winSrv);
+  assert.equal(cfg.registry[0].key, 'HKEY_LOCAL_MACHINE\\SOFTWARE\\Acme');
+  assert.equal(cfg.registry[1].key, 'HKEY_CURRENT_USER\\Software\\Acme');
+  assert.match(checkScript(cfg, {}, 'windows'), /RegKey 'HKEY_LOCAL_MACHINE\\SOFTWARE\\Acme' @\('Version','InstallDir','Mode'\)/);
+  const out = v => `@@REG:r@@\r\n{"found":true,"values":{"version":"${v}","Mode":"prod"},"subkeys":[]}\r\n@@REG:all@@\r\n{"found":true,"values":{"":"x"},"subkeys":["Sub"]}\r\n`;
+  const ok = evaluate(undefined, parseCheck(out('2.10'), cfg), cfg);
+  assert.equal(ok.info.status, 'up');
+  assert.deepEqual(ok.info.registry[0].rows.map(x => [x.value, x.ok]), [['2.10', true], [null, true], ['prod', true]]);
+  assert.deepEqual([ok.info.registry[1].rows[0].name, ok.info.registry[1].subkeys], ['(Default)', ['Sub']]);
+  const bad = evaluate(ok.info, parseCheck(out('2.9'), cfg), cfg);
+  assert.equal(bad.info.status, 'degraded');
+  assert.ok(bad.events.some(e => e.level === 'warn' && e.title === 'Registry Version'));
+  assert.equal(evaluate(bad.info, parseCheck(out('2.9'), cfg), cfg).events.length, 0);
+});

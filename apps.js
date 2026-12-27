@@ -54,6 +54,34 @@ function parseOsFacts(out, os) {
 
 // A log path ending in / or \ is a folder: the log's name is the file in it.
 const logFile = (p, name) => (p && name && /[\\/]$/.test(p) ? p + name : p);
+// ---- Windows registry ----
+const HIVES = { HKLM: 'HKEY_LOCAL_MACHINE', HKCU: 'HKEY_CURRENT_USER', HKCR: 'HKEY_CLASSES_ROOT', HKU: 'HKEY_USERS', HKCC: 'HKEY_CURRENT_CONFIG' };
+// Accepts what people paste: "Computer\HKEY_…" (regedit's Copy), "HKLM\…", "HKLM:\…".
+const regPath = p => String(p || '').trim().replace(/^Computer\\/i, '').replace(/^(HK[A-Z]{1,2}):?(?=\\|$)/i, (m, h) => HIVES[h.toUpperCase()] || m).replace(/\\+$/, '');
+// The value name "(Default)" is the key's unnamed value.
+const regName = n => (/^\(default\)$/i.test(n) ? '' : n);
+function regOk(v, have) {
+  if (!v.op) return true;
+  if (have == null) return false;
+  if (v.op === 'exists') return true;
+  if (v.op === 'eq' || v.op === 'ne') return (have.toLowerCase() === v.expect.toLowerCase()) === (v.op === 'eq');
+  if (v.op === 'contains') return have.toLowerCase().includes(v.expect.toLowerCase());
+  if (v.op === 'regex') { try { return new RegExp(v.expect, 'i').test(have); } catch { return false; } }
+  if (!/^\d+(\.\d+)*$/.test(have)) return false; // >= and <=: numbers and dotted versions
+  return v.op === 'gte' ? cmpVer(have, v.expect) >= 0 : cmpVer(have, v.expect) <= 0;
+}
+// One entry's answer -> rows. No value names = show everything under the key (values and subkey names).
+function regResult(g, raw) {
+  const all = raw?.values || {}, lower = Object.fromEntries(Object.entries(all).map(([k, x]) => [k.toLowerCase(), x]));
+  const rows = g.values.length
+    ? g.values.map(v => { const have = lower[regName(v.value).toLowerCase()] ?? null; return { name: v.value, value: have, op: v.op, expect: v.expect, ok: regOk(v, have) }; })
+    : Object.entries(all).map(([n, value]) => ({ name: n || '(Default)', value, op: '', expect: '', ok: true }));
+  return { name: g.name, key: g.key, found: !!raw?.found, rows, subkeys: g.values.length ? [] : raw?.subkeys || [] };
+}
+const REG_OPS = { exists: 'exists', eq: '=', ne: '≠', contains: 'contains', regex: 'matches', gte: '≥', lte: '≤' };
+const regWhy = x => `${x.g}: ${x.name} ${x.value == null ? 'is missing' : `is "${x.value}"`}${x.op === 'exists' ? '' : `, expected ${REG_OPS[x.op]} ${x.expect}`}`;
+const regChecks = list => (list || []).flatMap(g => g.rows.filter(x => x.op).map(x => ({ ...x, g: g.name, id: `${g.name}/${x.name}/${x.op}/${x.expect}` })));
+
 // ---- resolve: type + app overrides -> flat config for one server's OS ----
 function resolve(app, type, sys) {
   const c = { ...type, ...app.overrides };
@@ -66,6 +94,8 @@ function resolve(app, type, sys) {
     logs: (c.logs || []).filter(l => appliesTo(l.when, sys)).map(l => ({ id: l.id, name: l.name, path: logFile(sub(pick(l.path, sys)), l.name), mode: l.mode || 'none', alert: l.alert || null })).filter(l => l.path),
     processes: (c.processes || []).filter(p => appliesTo(p.when, sys) && p.cmdMatch).map(p => ({ id: p.id, name: p.name, cmdMatch: p.cmdMatch, min: p.min ?? 1 })),
     services: (c.services || []).filter(v => appliesTo(v.when, sys) && v.service).map(v => ({ id: v.id, name: v.name || v.service, service: v.service })),
+    registry: sys?.os !== 'windows' ? [] : (c.registry || []).map(g => ({ id: g.id, name: g.name || g.key, key: regPath(g.key),
+      values: (g.values || []).filter(v => String(v.value || '').trim()).map(v => ({ value: v.value.trim(), op: v.op || '', expect: String(v.expect ?? '').trim() })) })).filter(g => g.key),
   };
 }
 
@@ -100,6 +130,13 @@ function windowsScript(cfg, offsets) {
   if (cfg.versionCmd) s.push(`'@@VERSION@@'; cmd /c ${psq(cfg.versionCmd)} 2>&1 | Select-Object -First 20`);
   for (const p of cfg.processes) s.push(`'@@PROC:${p.id}@@'; @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match ${psq(p.cmdMatch)} -and $_.ProcessId -ne $PID }).Count`);
   for (const v of cfg.services || []) s.push(`'@@SVC:${v.id}@@'; $sv = Get-Service -Name ${psq(v.service)} -ErrorAction SilentlyContinue; if ($sv) { "$($sv.Status)".ToLower() } else { 'not found' }`);
+  // One JSON line per key: the asked values, or ($n empty) all values and subkey names.
+  // A function once, then a short call per key: Windows limits the command line. ponytail: 100 values / subkeys, 500 characters a value.
+  if (cfg.registry?.length) s.push(`function RegKey($p, $n) { $k = Get-Item -LiteralPath "Registry::$p"; $v=@{}; $sk=@()
+if ($k) { if ($null -eq $n) { $n = @($k.GetValueNames() | Select-Object -First 100); $sk = @($k.GetSubKeyNames() | Select-Object -First 100) }
+foreach ($i in $n) { $x = $k.GetValue($i); if ($null -ne $x) { $t = @($x) -join ' '; $v[$i] = $t.Substring(0, [Math]::Min(500, $t.Length)) } } }
+@{found=[bool]$k; values=$v; subkeys=$sk} | ConvertTo-Json -Compress }`);
+  for (const g of cfg.registry || []) s.push(`'@@REG:${g.id}@@'; RegKey ${psq(g.key)}${g.values.length ? ` @(${g.values.map(v => psq(regName(v.value))).join(',')})` : ''}`);
   for (const l of cfg.logs) {
     const o = offOf(offsets, l.path);
     s.push(`'@@LOG:${l.id}@@'; $i = Get-Item -LiteralPath ${psq(l.path)}; if ($i) { $s = $i.Length; $o = ${o ?? '$s'}; if ($s -lt $o) { $o = 0 }; "SIZE $s"${l.alert?.pattern ? `
@@ -135,6 +172,10 @@ function parseCheck(out, cfg) {
   for (const p of cfg.processes) if (sec['PROC:' + p.id]) r.processes[p.id] = parseInt(txt('PROC:' + p.id), 10) || 0;
   r.services = {};
   for (const v of cfg.services || []) if (sec['SVC:' + v.id]) r.services[v.id] = txt('SVC:' + v.id).trim().split('\n')[0] || 'unknown';
+  r.registry = (cfg.registry || []).filter(g => sec['REG:' + g.id]).map(g => {
+    let raw = null; try { raw = JSON.parse(txt('REG:' + g.id).trim()); } catch { /* no answer: shown as not found */ }
+    return regResult(g, raw);
+  });
   for (const l of cfg.logs) {
     const [size, ...hits] = (sec['LOG:' + l.id] || []).filter(Boolean);
     const n = parseInt(String(size || '').replace('SIZE ', ''), 10);
@@ -150,13 +191,15 @@ function evaluate(prev, r, cfg) {
   const cnt = p => r.processes[p.id] ?? 0;
   const lowProcs = cfg.processes.filter(p => cnt(p) < p.min);
   const svc = v => r.services?.[v.id] ?? 'unknown', downSvcs = (cfg.services || []).filter(v => svc(v) !== 'running');
-  const status = r.port === false || lowProcs.length || downSvcs.length ? 'down' : r.httpOk === false ? 'degraded' : 'up';
+  const checks = regChecks(r.registry), badReg = checks.filter(x => !x.ok);
+  const status = r.port === false || lowProcs.length || downSvcs.length ? 'down' : r.httpOk === false || badReg.length ? 'degraded' : 'up';
   const info = {
     status, path: cfg.path, port: r.port, httpCode: r.httpCode, version: r.version,
     processes: Object.fromEntries(cfg.processes.map(p => [p.name, cnt(p)])), services: Object.fromEntries((cfg.services || []).map(v => [v.name, svc(v)])), logOffset: r.offsets, at: Date.now(),
+    ...(r.registry?.length ? { registry: r.registry } : {}),
   };
   const events = [];
-  const why = [r.port === false && `port ${cfg.port} closed`, ...lowProcs.map(p => `${p.name}: ${cnt(p)}/${p.min}`), ...downSvcs.map(v => `service ${v.name} ${svc(v)}`), r.httpOk === false && `HTTP ${r.httpCode}`].filter(Boolean).join(', ');
+  const why = [r.port === false && `port ${cfg.port} closed`, ...lowProcs.map(p => `${p.name}: ${cnt(p)}/${p.min}`), ...downSvcs.map(v => `service ${v.name} ${svc(v)}`), r.httpOk === false && `HTTP ${r.httpCode}`, ...badReg.map(regWhy)].filter(Boolean).join(', ');
   if (prev ? prev.status !== status : status !== 'up')
     events.push({ level: { down: 'error', degraded: 'warn', up: 'info' }[status], title: status === 'up' ? 'Recovered' : `Status: ${status}`, body: why || 'All checks pass' });
   if (prev?.version && r.version && prev.version !== r.version) events.push({ level: 'info', title: 'Version changed', body: `${prev.version} → ${r.version}` });
@@ -169,6 +212,11 @@ function evaluate(prev, r, cfg) {
     const was = prev?.services?.[v.name];
     if (was == null || (was === 'running') === (svc(v) === 'running')) continue;
     events.push(svc(v) === 'running' ? { level: 'info', title: `Service ${v.name} running`, body: `was ${was}` } : { level: 'error', title: `Service ${v.name} ${svc(v)}`, body: `was ${was}` });
+  }
+  const before = new Map(regChecks(prev?.registry).map(x => [x.id, x.ok]));
+  for (const x of checks) {
+    if (!before.has(x.id) || before.get(x.id) === x.ok) continue;
+    events.push(x.ok ? { level: 'info', title: `Registry ${x.name} OK`, body: `${x.g}: ${x.value}` } : { level: 'warn', title: `Registry ${x.name}`, body: regWhy(x) });
   }
   for (const h of r.logHits) events.push({ level: h.level, title: `${h.name}: ${h.lines.length} match${h.lines.length > 1 ? 'es' : ''}`, body: h.lines.join('\n') });
   return { info, events };

@@ -4536,7 +4536,8 @@ async function openServer(s, { place = true } = {}) { // place: false = keep the
       const http = i.httpCode == null ? null : i.httpCode, httpOk = http != null && http === +(c.http?.expectCode || 200);
       const need = n => (c.processes || []).find(p => p.name === n)?.min ?? 1;
       const issues = !i.at ? [] : [i.port === false && `Port ${c.port || ''} closed`, ...procs.filter(([n, k]) => k < need(n)).map(([n, k]) => `${n}: ${k}/${need(n)} running`),
-        ...svcs.filter(([, st]) => st !== 'running').map(([n, st]) => `Service ${n} ${st}`), http != null && !httpOk && `HTTP ${http}`].filter(Boolean);
+        ...svcs.filter(([, st]) => st !== 'running').map(([n, st]) => `Service ${n} ${st}`), http != null && !httpOk && `HTTP ${http}`,
+        ...(i.registry || []).flatMap(g => g.rows.filter(x => !x.ok).map(x => `Registry ${g.name}: ${x.name} ${x.value == null ? 'missing' : `= ${x.value}`}`))].filter(Boolean);
       const appNotes = big ? (cur.notifications || []).filter(n => n.appId === a.id).sort((x, y) => y.at - x.at).slice(0, 4) : [];
       return el('section', { className: 'sacard ' + (i.status || 'none') },
         el('header', {},
@@ -4563,7 +4564,11 @@ async function openServer(s, { place = true } = {}) { // place: false = keep the
             return el('span', { className: 'saproc ' + (ok ? 'ok' : 'bad'), title: ok ? `${k} running` : `${k} running — fewer than needed` }, el('b', { textContent: n }), big ? ` ${k}/${need(n)}` : ` (${k})`);
           }))) : null,
           svcs.length ? el('div', { className: 'sadet' }, el('span', { textContent: 'Services' }), el('span', { className: 'saprocs' }, ...svcs.map(([n, st]) =>
-            el('span', { className: 'saproc ' + (st === 'running' ? 'ok' : 'bad'), title: st }, el('b', { textContent: n }), big ? ` ${st}` : '')))) : null)
+            el('span', { className: 'saproc ' + (st === 'running' ? 'ok' : 'bad'), title: st }, el('b', { textContent: n }), big ? ` ${st}` : '')))) : null,
+          ...(i.registry || []).map(g => el('div', { className: 'sadet' }, el('span', { textContent: g.name, title: g.key }), el('span', { className: 'saprocs' },
+            ...(g.found ? [] : [el('span', { className: 'saproc bad', textContent: 'key not found' })]),
+            ...g.rows.map(x => el('span', { className: 'saproc ' + (!x.ok ? 'bad' : x.op ? 'ok' : ''), title: x.value ?? 'missing' }, el('b', { textContent: x.name }), ` = ${x.value ?? '—'}`)),
+            ...g.subkeys.map(k => el('span', { className: 'saproc', textContent: `📁 ${k}` }))))))
           : el('p', { className: 'saempty', textContent: 'Not checked yet — press ⟳ to check it now.' }),
         appNotes.length ? el('div', { className: 'sarecent' }, el('span', { textContent: 'Recent events' }), ...appNotes.map(n => el('div', { className: 'sanote ' + n.level, title: n.body || '' },
           el('i'), el('b', { textContent: n.title }), el('small', { textContent: agoShort(n.at) === 'now' ? 'just now' : `${agoShort(n.at)} ago` })))) : null,
