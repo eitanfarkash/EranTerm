@@ -15,12 +15,30 @@ function prlRemember(id, has) {
   if (has) k.add(id); else k.delete(id);
   try { localStorage.setItem('prlHosts', JSON.stringify([...k])); } catch { /* not remembered */ }
 }
+// Macs the user removed from the home page (the server itself stays).
+const prlHidden = () => { try { return new Set(JSON.parse(localStorage.getItem('prlHidden')) || []); } catch { return new Set(); } };
+function prlHide(id, hide) {
+  const k = prlHidden();
+  if (hide) k.add(id); else k.delete(id);
+  try { localStorage.setItem('prlHidden', JSON.stringify([...k])); } catch { /* not remembered */ }
+}
 const prlConns = new Map(); // server id → connId opened by the Home page (a server tab's own connection is reused)
 async function prlConnect(s) {
   const tab = views.get(s.id)?.connId;
   if (tab) return tab;
   if (!prlConns.has(s.id)) prlConns.set(s.id, api.ssh.connect(s.id).catch(e => { prlConns.delete(s.id); throw e; }));
   return prlConns.get(s.id);
+}
+// A server tab opening takes the Parallels page's connection instead of logging in again; the tab owns it from then on.
+function prlTake(id) {
+  const c = prlConns.get(id);
+  prlConns.delete(id);
+  return c;
+}
+if (typeof api !== 'undefined') api.ssh.onConnClosed(connId => { for (const [id, p] of prlConns) p.then(c => { if (c === connId) prlConns.delete(id); }, () => {}); }); // never hand over a dead one (no api under node --test)
+function prlDrop(id) {
+  prlConns.get(id)?.then(c => api.ssh.disconnect(c), () => {});
+  prlConns.delete(id);
 }
 function prlDisconnect() {
   for (const p of prlConns.values()) p.then(c => api.ssh.disconnect(c), () => {});
@@ -46,8 +64,21 @@ function prlLoadText(d, load, levels) {
     levels.includes(load.disk.level) && `Disk: only ${d.freeGB} GB free.`].filter(Boolean).join(' ');
 }
 
+// Names for `count` copies. Several need a suffix: a number (-1, -2) and / or the creation time (-hh-mm-ss;
+// ':' is not allowed in a VM name). Copies are made within a second of each other, so each gets the next second.
+function prlCloneNames(base, count, { num, time }, now = new Date()) {
+  if (count < 2) return [base];
+  const two = n => String(n).padStart(2, '0');
+  return Array.from({ length: count }, (_, i) => {
+    const t = new Date(now.getTime() + i * 1000);
+    return [base, num && i + 1, time && [t.getHours(), t.getMinutes(), t.getSeconds()].map(two).join('-')].filter(Boolean).join('-');
+  });
+}
+
 const prlGB = mb => (mb ? `${+(mb / 1024).toFixed(1)} GB` : '');
 const prlStamp = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+// Default snapshot name: "snapshot 12/27/2026, 18:47:46"
+const prlSnapName = (d = new Date()) => `snapshot ${d.toLocaleString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })}`;
 const prlBaseName = n => n.replace(/-template.*$/i, '').replace(/[-_]*\d{8}-\d{6}$/, '') || n;
 // A button that never submits a dialog's form.
 const prlBtn = (icon, title, fn, cls = '') => Object.assign(tiBtn(icon, title, fn, ('prlbtn ' + cls).trim()), { type: 'button', ariaLabel: title });
@@ -70,16 +101,25 @@ function initParallels(root, { hosts, single = false }) {
   const busy = new Map(); // "server|vm" → action running
   const creating = []; // { host, name } while prlctl clones
   const picked = new Set();
-  let anchor = null, order = [], snaps = null; // snaps: { key, list, err } of the open snapshot drawer
-  const filter = el('input', { type: 'search', className: 'prlfilter', placeholder: 'Filter by name or IP…', spellcheck: false });
+  let anchor = null, order = [], snaps = null, open = null; // open: { key, mac, guest, err, all } of the row's info section; snaps: { key, list, err } of the open snapshot drawer
+  const filter = el('input', { type: 'search', className: 'search', placeholder: 'Filter by name or IP…', spellcheck: false });
   const runOnly = el('input', { type: 'checkbox' });
   const bulk = el('div', { className: 'prlbulk' });
   const list = el('div', { className: 'prllist' });
   const stamp = el('span', { className: 'muted mono prltime' });
+  const addSrv = Object.assign(tiBtn('server', 'Add server', () => addMenu(), 'tbb'), { type: 'button', ariaLabel: 'Add server' });
+  let before = null; // server ids when "New server…" was chosen
+  const count = el('span', { className: 'badge' });
+  const tb = (icon, title, fn) => Object.assign(tiBtn(icon, title, fn, 'tbb'), { type: 'button', ariaLabel: title });
   root.replaceChildren(el('div', { className: 'prlwrap' },
-    el('div', { className: 'prlbar' }, el('h2', { textContent: 'Parallels' }), stamp, el('span', { className: 'grow' }), bulk, filter,
-      single ? null : el('label', { className: 'row prlonly' }, runOnly, 'Running only'),
-      prlBtn('plus', 'New VM', () => createDlg(), 'solid'), prlBtn('refresh', 'Refresh', () => load())),
+    el('header', { className: 'pagehead' }, el('h1', { textContent: 'Parallels' }), count, stamp),
+    el('div', { className: 'srvtb' },
+      el('label', { className: 'tbsearch' }, tiSvg('search'), filter),
+      el('label', { className: 'row prlonly' }, runOnly, 'Running only'),
+      el('span', { className: 'tbgap' }),
+      el('span', { className: 'btng' }, tb('plus', 'New VM', () => createDlg())),
+      el('span', { className: 'grow' }), bulk,
+      el('span', { className: 'btng' }, single ? null : addSrv, tb('refresh', 'Refresh', () => load()))),
     list));
   filter.oninput = paint;
   runOnly.onchange = paint;
@@ -107,6 +147,7 @@ function initParallels(root, { hosts, single = false }) {
         return;
       }
       h.data = await api.parallels.host(conn);
+      if (!single && prlHidden().has(h.server.id)) return prlDrop(h.server.id);
       h.err = '';
       prlRemember(h.server.id, true);
       stamp.textContent = 'listed ' + new Date().toLocaleTimeString();
@@ -119,6 +160,45 @@ function initParallels(root, { hosts, single = false }) {
     }
     clearTimeout(h.timer); // "stopping", "starting"…: list again until it settles
     if (h.data?.vms.some(m => m.state !== 'running' && m.state.endsWith('ing'))) h.timer = setTimeout(() => { if (shown()) loadHost(h); }, 3000);
+  }
+
+  function removeHost(h) {
+    prlHide(h.server.id, true);
+    clearTimeout(h.timer);
+    state.delete(h.server.id);
+    for (const k of [...picked]) if (k.startsWith(`${h.server.id}|`)) picked.delete(k);
+    prlDrop(h.server.id);
+    paint();
+    toast(`${h.server.name} removed from view. “Add server” brings it back.`);
+  }
+  // Only a Mac with prlctl can be on this page: a saved server that may be one (removed ones included), or a new one.
+  async function addMenu() {
+    const can = servers.filter(s => !s.local && typeOf(s) === 'ssh' && (!s.os || s.os === 'macos') && !state.has(s.id));
+    const id = await api.menu([...can.map(s => ({ id: s.id, label: `${s.name} (${s.host})` })), ...(can.length ? [{ sep: true }] : []), { id: 'new', label: 'New server…' }]);
+    if (id === 'new') { before = new Set(servers.map(s => s.id)); return editServer(); }
+    const s = can.find(x => x.id === id);
+    if (s) addMac(s);
+  }
+  async function addMac(s) {
+    toast(`Checking ${s.name}…`);
+    try {
+      if (!(await api.parallels.has(await prlConnect(s)))) {
+        prlDrop(s.id);
+        return toast(`${s.name} can't be added: no Parallels Desktop Pro or Business (prlctl) found on it.`, true);
+      }
+    } catch (e) { return toast(`${s.name}: ${cleanErr(e)}`, true); }
+    prlRemember(s.id, true);
+    prlHide(s.id, false);
+    state.set(s.id, { server: s, shut: false, tpl: false });
+    loadHost(state.get(s.id));
+  }
+  if (!single) {
+    document.addEventListener('servers-saved', () => {
+      if (!before) return;
+      const added = servers.filter(s => !before.has(s.id));
+      if (added.length) before = null;
+      added.forEach(addMac);
+    });
   }
 
   // Runs one operation on a host and lists it again. true when it worked.
@@ -166,28 +246,38 @@ function initParallels(root, { hosts, single = false }) {
     const ready = hostsReady();
     if (!ready.length) return toast('No Mac with Parallels is listed yet', true);
     const macSel = prlSelect(ready.map(h => [h.server.id, h.server.name]), (host || ready[0]).server.id);
-    const src = el('select'), nameIn = el('input', { maxLength: 70, spellcheck: false }), count = el('input', { type: 'number', min: 1, max: 10, value: 1 });
-    const hw = prlHwFields(), start = el('input', { type: 'checkbox' }), unique = el('input', { type: 'checkbox' }), note = el('p', { className: 'prlnote' });
+    const src = el('select'), nameIn = el('input', { maxLength: 60, spellcheck: false }), count = el('input', { className: 'prlcount', type: 'number', min: 1, max: 99, value: '1' });
+    const sufNum = el('input', { type: 'checkbox', checked: true }), sufTime = el('input', { type: 'checkbox' });
+    const suffixes = el('span', { className: 'prlsuffix' }, el('span', { className: 'muted', textContent: 'Suffix' }),
+      el('label', { className: 'row', title: 'Number the copies: name-1, name-2…' }, sufNum, 'Copy count'),
+      el('label', { className: 'row', title: 'Add the creation time to each name: name-hh-mm-ss' }, sufTime, 'Create Time'));
+    const many = () => Math.min(Math.max(Number(count.value) || 1, 1), 99);
+    const hw = prlHwFields(), start = el('input', { type: 'checkbox' }), unique = el('input', { type: 'checkbox', checked: true }), note = el('p', { className: 'prlnote' });
     const cur = () => state.get(macSel.value);
     const sources = () => [...cur().data.templates, ...cur().data.vms.filter(m => m.state === 'stopped')];
-    const names = () => { const n = Math.min(Math.max(Math.trunc(count.value) || 1, 1), 10), base = nameIn.value.trim(); return Array.from({ length: n }, (_, i) => (n > 1 ? `${base}-${i + 1}` : base)); };
+    const names = () => prlCloneNames(nameIn.value.trim(), many(), { num: sufNum.checked, time: sufTime.checked });
     let typed = false;
-    const suggest = () => { const m = sources().find(x => x.id === src.value); if (!typed && m) nameIn.value = `${prlBaseName(m.name)}-${prlStamp()}`; };
+    const suggest = () => { const m = sources().find(x => x.id === src.value); if (!typed && m) nameIn.value = many() > 1 ? prlBaseName(m.name) : `${prlBaseName(m.name)}-${prlStamp()}`; }; // several: the suffix tells them apart
     // The copies as they would run: nothing when they are only created.
     const added = m => (m && (start.checked || unique.checked) ? names().map(() => ({ cpus: Number(hw.cpus.value) || m.cpus, memMB: Number(hw.mem.value) || m.memMB })) : []);
     const check = () => {
       const h = cur(), m = sources().find(x => x.id === src.value);
+      suffixes.hidden = many() < 2;
+      // identity needs Parallels Tools: unticked and locked for a source without them
+      const noTools = m?.tools === 'not_installed';
+      if (noTools !== unique.disabled) { unique.disabled = noTools; unique.checked = !noTools; }
       const taken = new Set([...h.data.vms, ...h.data.templates].map(x => x.name.toLowerCase()));
       const bad = !m ? 'This Mac has no template or stopped virtual machine to copy.'
         : !/^[A-Za-z0-9_(][A-Za-z0-9 ._()+-]{0,79}$/.test(nameIn.value.trim()) ? 'Use letters, digits, spaces and . _ ( ) + - in the name.'
-          : names().find(n => taken.has(n.toLowerCase())) ? 'That name is already in use.' : '';
+          : many() > 1 && !sufNum.checked && !sufTime.checked ? 'Tick a suffix, so the copies get different names.'
+            : names().find(n => taken.has(n.toLowerCase())) ? 'That name is already in use.' : '';
       const warn = [];
-      if (m?.os === 'macosx' && start.checked && h.data.vms.filter(x => x.os === 'macosx' && x.state === 'running').length + names().length > 2) warn.push('macOS allows two running macOS VMs per Mac: the extra ones will be created but not start.');
+      if (m?.os === 'macosx' && (start.checked || unique.checked) && h.data.vms.filter(x => x.os === 'macosx' && x.state === 'running').length + names().length > 2) warn.push('macOS allows two running macOS VMs per Mac: the extra ones will be created but not started, and keep the source identity.');
       const load = prlLoad(h.data, added(m)), short = prlLoadText(h.data, load, ['warn', 'bad']);
       if (short) warn.push(short);
-      if (unique.checked && m) {
-        if (m.tools === 'not_installed') warn.push('No Parallels Tools in this source: its identity cannot be changed.');
-        else if (m.os === 'macosx') warn.push('The Mac serial number and hardware UUID stay the same as the source.');
+      if (noTools) warn.push('No Parallels Tools in this source: its identity cannot be changed.');
+      else if (unique.checked && m) {
+        if (m.os === 'macosx') warn.push('The Mac serial number and hardware UUID stay the same as the source.');
         else if (/^win/.test(m.os)) warn.push('The Windows SID stays the same as the source (that needs sysprep).');
       }
       note.textContent = bad || warn.join(' ');
@@ -196,17 +286,20 @@ function initParallels(root, { hosts, single = false }) {
     };
     const fillSources = () => {
       const list = sources();
-      src.replaceChildren(...list.map(m => el('option', { value: m.id, textContent: cur().data.templates.includes(m) ? `${m.name}  (template)` : m.name })));
+      const group = (label, items) => (items.length ? el('optgroup', { label }, ...items.map(m => el('option', { value: m.id, textContent: m.name }))) : '');
+      const tpls = cur().data.templates;
+      src.replaceChildren(group('▣  Templates', list.filter(m => tpls.includes(m))), group('▢  Virtual machines (stopped)', list.filter(m => !tpls.includes(m))));
       if (source && list.some(m => m.id === source.id)) src.value = source.id;
       suggest();
     };
     macSel.onchange = () => { fillSources(); check(); };
     src.onchange = () => { suggest(); check(); };
     nameIn.oninput = () => { typed = true; check(); };
-    count.oninput = start.onchange = unique.onchange = hw.cpus.onchange = hw.mem.onchange = check;
+    count.oninput = () => { count.value = count.value.replace(/\D/g, '').slice(0, 2); suggest(); check(); };
+    sufNum.onchange = sufTime.onchange = start.onchange = unique.onchange = hw.cpus.onchange = hw.mem.onchange = check;
     fillSources();
     const answer = ask({ title: 'New virtual machine', ok: 'Create', body: [el('div', { className: 'prlform' },
-      single ? null : prlField('Mac', macSel), prlField('Copy of', src), prlField('Name', nameIn), prlField('How many', count),
+      single ? null : prlField('Mac', macSel), prlField('Copy of', src), prlField('Name', nameIn), prlField('How many', el('span', { className: 'prlmany' }, count, suffixes)),
       prlField('CPU', hw.cpus), prlField('Memory', hw.mem), prlField('Network', hw.net),
       el('label', { className: 'row', title: 'Starts each copy, then sets its own computer name, SSH host keys and (Linux) machine ID. Needs Parallels Tools.' }, unique, 'Unique identity'),
       el('label', { className: 'row' }, start, 'Start after creating'), note)] });
@@ -260,8 +353,15 @@ function initParallels(root, { hosts, single = false }) {
     try {
       const got = await api.parallels.snapshots(await prlConnect(h.server), m.id);
       if (snaps?.key === k) snaps = { key: k, list: got };
+      const now = h.data?.vms.find(x => x.id === m.id);
+      if (now) now.snaps = got.length; // the row's number follows a snapshot just taken or deleted
     } catch (e) { if (snaps?.key === k) snaps = { key: k, list: [], err: cleanErr(e) }; }
     paint();
+  }
+  function snapBtn(h, m, k) {
+    const b = prlBtn('camera', m.snaps ? `Snapshots (${m.snaps})` : 'Snapshots', () => toggleSnaps(h, m), snaps?.key === k ? 'p-snap on' : 'p-snap');
+    if (m.snaps) b.append(el('span', { className: 'prlbadge', textContent: m.snaps > 99 ? '99+' : m.snaps }));
+    return b;
   }
   function toggleSnaps(h, m) {
     const k = key(h, m);
@@ -274,8 +374,9 @@ function initParallels(root, { hosts, single = false }) {
     if (snaps?.key === key(h, m)) loadSnaps(h, m);
   }
   function drawer(h, m) {
-    const nameIn = el('input', { placeholder: 'New snapshot name', maxLength: 80, spellcheck: false });
-    const take = () => snapOp(h, m, 'snapTake', { name: nameIn.value.trim() || `Snapshot ${prlStamp()}` }, `Snapshot of ${m.name} taken`);
+    const nameIn = el('input', { value: prlSnapName(), placeholder: 'New snapshot name', maxLength: 80, spellcheck: false });
+    nameIn.onfocus = () => nameIn.select(); // typing replaces the default
+    const take = () => snapOp(h, m, 'snapTake', { name: nameIn.value.trim() || prlSnapName() }, `Snapshot of ${m.name} taken`);
     nameIn.onkeydown = e => { if (e.key === 'Enter') take(); };
     const items = (snaps.list || []).map(s => el('div', { className: 'prlsnap' + (s.current ? ' current' : '') },
       el('b', { textContent: s.name || '(no name)' }), el('span', { className: 'muted mono', textContent: s.date }),
@@ -285,20 +386,125 @@ function initParallels(root, { hosts, single = false }) {
     return el('div', { className: 'prldrawer' },
       el('div', { className: 'prlsnapnew' }, nameIn, prlBtn('camera', 'Take snapshot', take)),
       snaps.err ? el('p', { className: 'prlnote err', textContent: snaps.err }) : !snaps.list ? el('p', { className: 'muted', textContent: 'Loading snapshots…' })
-        : items.length ? el('div', {}, ...items) : el('p', { className: 'muted', textContent: 'No snapshots yet.' }));
+        : items.length ? el('div', {}, ...items) : el('p', { className: 'muted', textContent: 'No snapshots' }));
   }
 
-  async function more(h, m, isTpl) {
-    const ip = m.ip.split(', ')[0], reach = ip && m.net !== 'shared';
-    const off = m.state === 'stopped' || m.state === 'suspended';
-    const pick = await api.menu(isTpl ? [{ id: 'untemplate', label: 'Convert to virtual machine' }] : [
-      { id: 'kill', label: 'Force stop', enabled: m.actions.includes('kill') }, { sep: true },
+  async function describeDlg(h, m) {
+    const box = el('textarea', { value: m.desc, maxLength: 1000, rows: 5 });
+    const answer = ask({ title: `Description of ${m.name}`, ok: 'Save', body: [
+      el('p', { className: 'hint', textContent: "Kept in the VM's Description field in Parallels. No restart needed. Line breaks become spaces." }),
+      el('div', { className: 'prlform' }, box)] });
+    box.focus();
+    if (await answer && box.value.trim() !== m.desc) run(h, m, 'describe', { id: m.id, text: box.value }, 'Description saved');
+  }
+  async function vmInfo(h, m) {
+    const guest = m.state === 'running' && m.tools !== 'not_installed';
+    return api.parallels.info(await prlConnect(h.server), m.id, m.os, guest);
+  }
+  // What is known about the Mac and what runs on it: the info dialog and the row's section both show it.
+  function macRows(h, mac = {}) {
+    const d = h.data, load = prlLoad(d);
+    return [
+      ['Mac', [mac.model && `${mac.model}${mac.modelId ? ` (${mac.modelId})` : ''}`, mac.chip].filter(Boolean).join(', ')],
+      ['Host macOS', mac.macos && `${mac.macos} (${mac.build})`],
+      ['Host', `${mac.hostName || h.server.name} · ${h.server.host}`],
+      ['Available', [d.memGB && `Memory ${Math.max(d.memGB - load.mem.used, 0)} of ${d.memGB} GB`,
+        d.cpus && `CPU ${Math.max(d.cpus - load.cpu.used, 0)} of ${d.cpus}`, d.freeGB != null && `Disk ${d.freeGB} GB`].filter(Boolean).join(' · ')],
+    ];
+  }
+  const facts = rows => el('dl', { className: 'prlinfo' }, ...rows.flatMap(([k, v]) => [el('dt', { textContent: k }), el('dd', { textContent: v })]));
+
+  // ---- VM info: a section under the row, opened and closed by clicking the row ----
+  async function toggleVm(h, m) {
+    const k = key(h, m);
+    open = open?.key === k ? null : { key: k };
+    paint();
+    if (!open) return;
+    try {
+      const got = await vmInfo(h, m);
+      if (open?.key === k) Object.assign(open, got);
+    } catch (e) { if (open?.key === k) open.err = cleanErr(e); }
+    paint();
+  }
+  function vmSection(h, m) {
+    const r = m.raw || {}, hw = r.Hardware || {}, mb = v => prlGB(parseInt(v, 10) || 0);
+    const up = Number(r.Uptime), flat = (v, path) => (v && typeof v === 'object' && !Array.isArray(v)
+      ? Object.entries(v).flatMap(([k, x]) => flat(x, path ? `${path} › ${k}` : k))
+      : [[path, Array.isArray(v) ? v.map(x => (typeof x === 'object' ? Object.values(x).join(' ') : x)).join(', ') : String(v)]]);
+    const groups = [
+      ['Virtual machine', [['Name', m.name], ['State', m.state], ['OS', open.guest?.version || m.os], ['Host name', open.guest?.hostName],
+        ['Description', m.desc], ['Uptime', m.state === 'running' && up ? `${Math.floor(up / 86400)}d ${Math.floor(up / 3600) % 24}h ${Math.floor(up / 60) % 60}m` : ''],
+        ['Type', r.Type], ['Snapshots', String(m.snaps || 0)], ['ID', m.id], ['Folder', r.Home]]],
+      ['Hardware', [['CPU', [m.cpus, hw.cpu?.type].filter(Boolean).join(' × ')], ['Memory', prlGB(m.memMB)],
+        ['Disk', hw.hdd0 && [mb(hw.hdd0.size), hw.hdd0.type].filter(Boolean).join(', ')], ['CD / DVD', hw.cdrom0?.image],
+        ['Boot order', String(r['Boot order'] || '').trim()], ['BIOS', r['BIOS type']]]],
+      ['Network', [['IP', m.ip], ['Mode', m.net], ['MAC', String(hw.net0?.mac || '').replace(/(..)(?=.)/g, '$1:')], ['Adapter', hw.net0?.card]]],
+      ['Parallels Tools and startup', [['Tools', [m.tools, r.GuestTools?.version].filter(Boolean).join(' ')],
+        ['Autostart', r['Startup and Shutdown']?.Autostart], ['On Mac shutdown', r['Startup and Shutdown']?.Autostop],
+        ['Startup view', r['Startup and Shutdown']?.['Startup view']], ['Encrypted', r.Security?.Encrypted], ['Protected', r.Security?.Protected]]],
+      ['Mac', macRows(h, open.mac)],
+    ].map(([title, rows]) => [title, rows.filter(x => x[1])]).filter(g => g[1].length);
+    const all = flat(r, '').filter(x => x[0] && x[1] !== '');
+    const copy = () => navigator.clipboard.writeText([...groups.flatMap(([t, rows]) => [t, ...rows.map(([k, v]) => `  ${k}: ${v}`)]),
+      'All settings', ...all.map(([k, v]) => `  ${k}: ${v}`)].join('\n')).then(() => toast('VM info copied'), e => toast(cleanErr(e), true));
+    const more = el('details', { className: 'prlvmall', open: !!open.all }, el('summary', { textContent: `All settings (${all.length})` }), facts(all));
+    more.ontoggle = () => { if (open) open.all = more.open; };
+    return el('div', { className: 'prlvm' },
+      el('div', { className: 'prlvmhead' }, el('b', { textContent: 'VM info' }),
+        open.err ? el('span', { className: 'prlnote err', textContent: open.err }) : !open.mac ? el('span', { className: 'muted', textContent: 'Reading the Mac and the guest…' }) : null,
+        el('span', { className: 'grow' }), prlBtn('copy', 'Copy all', copy)),
+      el('div', { className: 'prlvmgrid' }, ...groups.map(([title, rows]) => el('section', {}, el('h4', { textContent: title }), facts(rows)))),
+      more);
+  }
+
+  async function infoDlg(h, m) {
+    toast('Reading server info…');
+    let i;
+    try { i = await vmInfo(h, m); } catch (e) { return toast(cleanErr(e), true); }
+    const { mac, guest } = i;
+    const rows = [
+      ...macRows(h, mac),
+      ['VM name', m.name],
+      ['VM OS', guest.version || `${m.os} (the version needs the VM running with Parallels Tools)`],
+      ['VM host name', guest.hostName],
+      ['VM IP', m.ip],
+      ['Description', m.desc],
+    ].filter(r => r[1]);
+    if (await ask({ title: 'Server info', ok: 'Copy all', body: facts(rows) })) {
+      navigator.clipboard.writeText(rows.map(([k, v]) => `${k}: ${v}`).join('\n')).then(() => toast('Server info copied'), e => toast(cleanErr(e), true));
+    }
+  }
+  // Right-click on a row (and its ⋯ button): every action, sections in the order of the row's buttons.
+  async function vmMenu(h, m, isTpl) {
+    const ip = m.ip.split(', ')[0], reach = ip && m.net !== 'shared', op = busy.get(key(h, m));
+    const off = m.state === 'stopped' || m.state === 'suspended', stopped = m.state === 'stopped';
+    const info = [{ id: 'info', label: 'Server info…' }, { id: 'copyIp', label: 'Copy VM IP', enabled: !!ip },
+      { id: 'copyMacIp', label: 'Copy Mac IP' }, { id: 'copyHost', label: 'Copy Mac host name' }, { sep: true }];
+    const powerItems = m.actions.filter(a => a !== 'kill').map(a => ({ id: a, label: PRL_ACTS[a][1], enabled: !op }));
+    const pick = await api.menu(isTpl ? [...info,
+      { id: 'clone', label: 'New VM from this template…' }, { id: 'describe', label: 'Edit description…' },
+      { id: 'untemplate', label: 'Convert to virtual machine' },
+    ] : [...info,
+      ...powerItems, { id: 'kill', label: 'Force stop', enabled: m.actions.includes('kill') || !!op }, { sep: true },
+      { id: 'clone', label: stopped ? 'Clone…' : 'Clone (stop it first)', enabled: stopped && !op },
+      { id: 'snaps', label: m.snaps ? `Snapshots (${m.snaps})` : 'Snapshots' },
+      { id: 'describe', label: 'Edit description…', enabled: !op },
+      { id: 'edit', label: stopped ? 'Edit name, CPU, memory, network…' : 'Edit hardware (stop it first)', enabled: stopped && !op }, { sep: true },
       { id: 'server', label: reach ? 'Add as server (SSH / RDP)…' : 'Add as server (needs a bridged IP)', enabled: !!reach },
       { id: 'screen', label: 'Screen Sharing', enabled: !!reach && !/^win/.test(m.os) }, { sep: true },
-      { id: 'template', label: 'Convert to template', enabled: m.state === 'stopped' },
-      { id: 'delete', label: off ? 'Delete…' : 'Delete (stop it first)', enabled: off },
+      { id: 'template', label: 'Convert to template', enabled: stopped && !op },
+      { id: 'delete', label: off ? 'Delete…' : 'Delete (stop it first)', enabled: off && !op },
     ]);
-    if (pick === 'kill') power(h, m, 'kill');
+    if (!pick) return;
+    if (m.actions.includes(pick) || pick === 'kill') power(h, m, pick);
+    else if (pick === 'info') infoDlg(h, m);
+    else if (pick === 'copyIp') copyText(ip);
+    else if (pick === 'copyMacIp') copyText(h.server.host);
+    else if (pick === 'copyHost') vmInfo(h, { ...m, state: '' }).then(i => copyText(i.mac.hostName), e => toast(cleanErr(e), true));
+    else if (pick === 'clone') createDlg(h, m);
+    else if (pick === 'snaps') toggleSnaps(h, m);
+    else if (pick === 'describe') describeDlg(h, m);
+    else if (pick === 'edit') editDlg(h, m);
     else if (pick === 'server') addVmServers([{ name: m.name, host: ip, hostName: m.name, windows: /^win/.test(m.os) }]);
     else if (pick === 'screen') api.parallels.screen(ip).catch(e => toast(cleanErr(e), true));
     else if (pick === 'template') toTemplate(h, m, true);
@@ -313,23 +519,31 @@ function initParallels(root, { hosts, single = false }) {
       : op ? [el('span', { className: 'prlworking', textContent: `${PRL_ACTS[op]?.[1] || 'Working'}…` }),
         // a guest that never answers keeps prlctl waiting for minutes: Force stop stays available
         op === 'kill' ? null : prlBtn('stop', 'Force stop', () => power(h, m, 'kill'), 'danger')]
-        : [...m.actions.filter(a => a !== 'kill').map(a => prlBtn(PRL_ACTS[a][0], PRL_ACTS[a][1], () => power(h, m, a), a === 'start' || a === 'resume' ? 'go' : '')),
+        : [...m.actions.filter(a => a !== 'kill').map(a => prlBtn(PRL_ACTS[a][0], PRL_ACTS[a][1], () => power(h, m, a), a === 'start' || a === 'resume' ? 'go' : `p-${a}`)),
           el('span', { className: 'prlsep' }),
-          prlBtn('copy', stopped ? 'Clone' : 'Clone (stop it first)', () => createDlg(h, m)),
-          prlBtn('camera', 'Snapshots', () => toggleSnaps(h, m), snaps?.key === k ? 'on' : ''),
-          prlBtn('edit', stopped ? 'Edit name, CPU, memory, network' : 'Edit (stop it first)', () => editDlg(h, m))];
+          prlBtn('copy', stopped ? 'Clone' : 'Clone (stop it first)', () => createDlg(h, m), 'p-clone'),
+          snapBtn(h, m, k),
+          prlBtn('edit', stopped ? 'Edit name, CPU, memory, network' : 'Edit (stop it first)', () => editDlg(h, m), 'p-edit')];
     if (!isTpl && !op) { acts[acts.length - 3].disabled = !stopped; acts[acts.length - 1].disabled = !stopped; }
-    const el_ = el('div', { className: `prlrow ${isTpl ? 'tpl' : m.state}${picked.has(k) ? ' picked' : ''}`, title: `${m.name}\n${isTpl ? 'template' : m.state} · Parallels Tools: ${m.tools || 'unknown'}` },
+    const el_ = el('div', { className: `prlrow ${isTpl ? 'tpl' : m.state}${picked.has(k) ? ' picked' : ''}`, title: `${m.name}\n${isTpl ? 'template' : m.state} · Parallels Tools: ${m.tools || 'unknown'}${m.desc ? `\n\n${m.desc}` : ''}` },
       el('span', { className: 'prldot', title: isTpl ? 'template' : m.state }),
-      el('div', { className: 'prlname' }, el('b', { textContent: m.name }), el('span', { className: 'muted', textContent: isTpl ? specs : `${m.state} · ${specs}` })),
-      el('span', { className: 'prlip mono', textContent: m.ip || '' }),
-      el('div', { className: 'prlacts' }, ...acts, op ? null : prlBtn('dots', 'More actions', () => more(h, m, isTpl))));
-    if (!isTpl) el_.onclick = e => {
+      el('div', { className: 'prlname' }, el('div', {}, el('b', { textContent: m.name }), op ? null : prlBtn('edit', m.desc ? 'Edit description' : 'Add description', () => describeDlg(h, m), 'prlpen')),
+        el('span', { className: 'muted', textContent: isTpl ? specs : `${m.state} · ${specs}` })),
+      el('span', { className: 'prldesc muted', textContent: m.desc, title: m.desc }),
+      el('span', { className: 'prlip mono', textContent: m.ip.split(', ')[0], title: m.ip }),
+      el('div', { className: 'prlacts' }, ...acts, op ? null : prlBtn('dots', 'More actions', () => vmMenu(h, m, isTpl))));
+    el_.oncontextmenu = e => { e.preventDefault(); vmMenu(h, m, isTpl); };
+    el_.onclick = e => {
       if (e.target.closest('button')) return;
-      multiSelect(picked, e, order, k, anchor);
-      if (!e.shiftKey) anchor = k;
-      paint();
+      if (!isTpl && (e.shiftKey || e.metaKey || e.ctrlKey)) { // ⌘ / Ctrl / Shift click picks for the bulk actions
+        multiSelect(picked, e, order, k, anchor);
+        if (!e.shiftKey) anchor = k;
+        return paint();
+      }
+      anchor = k;
+      toggleVm(h, m);
     };
+    if (open?.key === k) el_.classList.add('open');
     return el_;
   }
 
@@ -352,17 +566,20 @@ function initParallels(root, { hosts, single = false }) {
       d?.cpus ? chip(`CPU ${load.cpu.used}/${d.cpus}`, 'CPUs given to running VMs. Orange over the cores, red over 1.5 times', load.cpu.level) : null,
       h.loading ? el('span', { className: 'muted', textContent: d ? 'refreshing…' : 'connecting…' }) : null,
       el('span', { className: 'grow' }),
-      single || !d ? null : prlBtn('plus', `New VM on ${h.server.name}`, () => createDlg(h)),
-      single ? null : prlBtn('external-link', `Open ${h.server.name}`, () => openServer(h.server)));
+      !d ? null : prlBtn('plus', 'New VM', () => createDlg(h)),
+      Object.assign(prlBtn('refresh', 'Refresh', () => loadHost(h)), { disabled: !!h.loading }),
+      prlBtn('device-desktop', 'Remote desktop', () => openDesktop(h.server)),
+      single ? null : prlBtn('external-link', 'Open', () => openServer(h.server)),
+      single ? null : prlBtn('trash', 'Remove server from view', () => removeHost(h)));
     const jobs = creating.filter(j => j.host === h.server.id).map(j => el('div', { className: 'prlrow creating' }, el('span', { className: 'prldot' }),
       el('div', { className: 'prlname' }, el('b', { textContent: j.name }), el('span', { className: 'muted', textContent: j.step || 'Creating…' }))));
     const body = h.shut ? [] : [
       h.err ? el('div', { className: 'prlerr' }, el('span', { textContent: h.err }), prlBtn('refresh', 'Retry', () => loadHost(h))) : null,
       ...jobs,
-      ...vms.flatMap(m => [row(h, m), snaps?.key === key(h, m) ? drawer(h, m) : null]),
+      ...vms.flatMap(m => [row(h, m), open?.key === key(h, m) ? vmSection(h, m) : null, snaps?.key === key(h, m) ? drawer(h, m) : null]),
       d && !vms.length && !jobs.length ? el('p', { className: 'prlempty', textContent: d.vms.length ? 'No virtual machine matches.' : 'No virtual machines for this user.' }) : null,
       tpls.length ? el('button', { type: 'button', className: 'prltplhead', onclick: () => { h.tpl = !h.tpl; paint(); } }, tiSvg(h.tpl ? 'chevron-down' : 'chevron-right'), `Templates (${tpls.length})`) : null,
-      ...(h.tpl ? tpls.map(m => row(h, m, true)) : []),
+      ...(h.tpl ? tpls.flatMap(m => [row(h, m, true), open?.key === key(h, m) ? vmSection(h, m) : null]) : []),
     ];
     return el('section', { className: 'prlhost' }, head, ...body.filter(Boolean));
   }
@@ -370,6 +587,9 @@ function initParallels(root, { hosts, single = false }) {
   function paint() {
     const typing = list.contains(document.activeElement) && document.activeElement.tagName === 'INPUT';
     if (typing) return; // a refresh must not wipe a half-typed snapshot name
+    const sel = getSelection();
+    if (!sel.isCollapsed && sel.anchorNode?.parentElement?.closest('.prlvm') && list.contains(sel.anchorNode)) return; // nor a selection being copied
+    count.textContent = `${hostsReady().reduce((n, h) => n + h.data.vms.length, 0)} VMs`;
     order = [];
     const cards = [...state.values()].map(hostCard);
     list.replaceChildren(...(cards.length ? cards : [el('p', { className: 'prlempty', textContent: 'No Mac with Parallels yet. Open a Mac server once and it appears here.' })]));
@@ -384,7 +604,7 @@ function initParallels(root, { hosts, single = false }) {
 // Home → Parallels: every Mac known to have prlctl, and saved Macs not yet checked.
 let prlHome;
 function showPrlHome() {
-  prlHome ||= initParallels($('#prlView'), { hosts: () => { const k = prlKnown(); return servers.filter(s => !s.local && (k.has(s.id) || s.os === 'macos') && featureOn('parallels')); } });
+  prlHome ||= initParallels($('#prlView'), { hosts: () => { const k = prlKnown(), hidden = prlHidden(); return servers.filter(s => !s.local && (k.has(s.id) || s.os === 'macos') && !hidden.has(s.id) && featureOn('parallels')); } });
   prlHome.load();
 }
 function stopPrlHome() {
@@ -392,4 +612,4 @@ function stopPrlHome() {
   prlDisconnect();
 }
 
-if (typeof module !== 'undefined') module.exports = { prlLoad };
+if (typeof module !== 'undefined') module.exports = { prlSnapName, prlLoad, prlCloneNames };

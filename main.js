@@ -16,6 +16,7 @@ const { invCmd, parseInv, svcCmd, winKillCmd } = require('./inventory');
 const docker = require('./docker');
 const parallels = require('./parallels');
 const screens = require('./screens');
+const { findViewer, vncCommand } = require('./vncviewer');
 const shellhist = require('./shellhist');
 const { shq, buildRdp, remoteDir, AI_PROVIDERS, validModel, normModel, parseCliModels, buildAiRequest, parseAiResponse, buildModelsRequest, parseModels, hostKeyDecision, fmtSize, cleanParents, groupPath, groupsUnder, histPolicy, mergeVcHist } = require('./util');
 const { runDeployment, toSteps } = require('./deploy');
@@ -240,6 +241,7 @@ const AUDIT = {
   'settings:setActions': a => ({ action: 'settings.actionLog', detail: `max age ${a.actMaxDays ? a.actMaxDays + ' days' : 'forever'} · max ${a.actMaxMB} MB` }),
   'settings:setAi': a => ({ action: 'settings.ai', detail: `${a.provider}${a.model ? ' · ' + a.model : ''}${a.key ? ' · new key' : ''}` }),
   'settings:setRdpClient': c => ({ action: 'settings.rdpClient', detail: c }),
+  'settings:setVncViewer': p => ({ action: 'settings.macDesktopClient', detail: p || 'default' }),
   'settings:setVcHist': a => ({ action: 'settings.vcHistory', detail: a.on ? `on · last ${a.by === 'days' ? a.days + ' days' : a.count + ' commands'}` : 'off' }),
   'settings:setAvail': a => ({ action: 'settings.keepAlive', detail: `${onOff(a.on)} · every ${a.intervalSec}s · notify ${[a.notifyApp && 'app', a.notifyOs && 'OS'].filter(Boolean).join('+') || 'none'}${a.followEnv ? ' · selected environment only' : ''} · awake after lock ${awakeMinutes(a.awakeMin) || 'off'}${awakeMinutes(a.awakeMin) ? ' min' : ''}` }),
   'account:signIn': () => ({ action: 'account.signIn' }),
@@ -1047,6 +1049,7 @@ ipcMain.handle('log:openFolder', () => shell.openPath(logSettings().logDir));
 ipcMain.handle('settings:get', () => ({
   version: app.getVersion(),
   rdp: { client: rdpClientEff(), installed: !!freerdpBin(), brew: !!BREW, installing: !!freerdpInstalling },
+  vncViewer: vncViewerPref(),
   autoUpdate: updatePrefs().on, latestVersion: readJson('settings.json', {}).latestVersion || null, updateEvery: updatePrefs().every, updateNotify: { popup: updatePrefs().popup, footer: updatePrefs().footer },
   avail: availSettings(),
   ...logSettings(),
@@ -1389,11 +1392,20 @@ ipcMain.handle('parallels:identity', async (_e, connId, vm, os, keepRunning) => 
   await run(parallels.powerCmd(ref, keepRunning ? 'restart' : 'stop'));
   return host;
 });
+// The Mac's facts, and the guest's version when asked. A guest that doesn't answer in 8 s is left out.
+ipcMain.handle('parallels:info', async (_e, connId, vm, os, guest) => {
+  const conn = getConn(connId).conn;
+  const [mac, out] = await Promise.all([
+    exec(conn, parallels.MAC_INFO_CMD, true),
+    guest ? Promise.race([exec(conn, parallels.guestInfoCmd(String(vm), String(os)), true), new Promise(r => setTimeout(r, 8000, ''))]).catch(() => '') : '',
+  ]);
+  return { mac: parallels.parseMacInfo(mac), guest: parallels.parseGuestInfo(out, String(os)) };
+});
 ipcMain.handle('parallels:snapshots', async (_e, connId, id) => parallels.parseSnapshots(await exec(getConn(connId).conn, parallels.snapListCmd(String(id)), true)));
 // Screen Sharing straight into a guest; an IPv4 address only, since it comes from the guest.
 ipcMain.handle('parallels:screen', (_e, ip) => {
   if (!net.isIPv4(String(ip))) throw new Error('No IPv4 address');
-  return shell.openExternal(`vnc://${ip}`);
+  return openVnc(String(ip));
 });
 ipcMain.handle('maint:dropCaches', (_e, connId) => sudoExec(connId, DROP_CACHES_CMD));
 // Scan with root if possible (sizes under /var/log need it); fall back to what the user can see.
@@ -1560,6 +1572,35 @@ ipcMain.handle('rdp:open', async (_e, serverId) => {
   return launchRdp(s);
 });
 
+// A Mac's (or VNC server's) screen: the program chosen in Settings, else whatever handles vnc:// (Screen Sharing on macOS).
+const vncViewerPref = () => readJson('settings.json', {}).vncViewer || '';
+async function openVnc(host, username = '') {
+  let viewer = vncViewerPref();
+  if (viewer && !fs.existsSync(viewer)) throw new Error(`The Mac desktop client is missing: ${viewer}. Choose it again in Settings → General.`);
+  if (!viewer && process.platform === 'win32') viewer = findViewer();
+  if (!viewer) {
+    if (!app.getApplicationNameForProtocol('vnc://')) throw new Error('No VNC viewer found. Install TigerVNC or RealVNC Viewer, or choose a program in Settings → General.');
+    return shell.openExternal(`vnc://${username ? encodeURIComponent(username) + '@' : ''}${host}`);
+  }
+  const [cmd, args] = vncCommand(viewer, host);
+  await new Promise((res, rej) => {
+    const p = spawn(cmd, args, { detached: true, stdio: 'ignore' });
+    p.once('error', rej).once('spawn', res);
+    p.unref();
+  });
+}
+ipcMain.handle('settings:pickVncViewer', async e => {
+  const mac = process.platform === 'darwin';
+  const r = await dialog.showOpenDialog(BrowserWindow.fromWebContents(e.sender), {
+    title: 'Select a VNC viewer', defaultPath: mac ? '/Applications' : process.env.ProgramFiles, properties: ['openFile'],
+    filters: mac ? [{ name: 'Applications', extensions: ['app'] }] : [{ name: 'Programs', extensions: ['exe'] }] });
+  return r.canceled ? null : r.filePaths[0];
+});
+ipcMain.handle('settings:setVncViewer', (_e, p) => {
+  if (p && !(path.isAbsolute(String(p)) && fs.existsSync(String(p)))) throw new Error('Program not found');
+  writeJson('settings.json', { ...readJson('settings.json', {}), vncViewer: String(p || '') });
+});
+
 // Remote desktop for an SSH server, by its OS (detected over SSH the first time).
 // ponytail: fixed ports (RDP 3389, VNC 5900); add per-server desktop ports if someone needs them.
 ipcMain.handle('remote:open', async (_e, serverId) => {
@@ -1580,7 +1621,7 @@ ipcMain.handle('remote:open', async (_e, serverId) => {
   }
   if (os === 'windows') return { os, ...(await launchRdp({ ...s, port: 3389, domain: '' })) };
   const host = s.host.includes(':') ? `[${s.host}]` : s.host;
-  await shell.openExternal(`vnc://${s.username ? encodeURIComponent(s.username) + '@' : ''}${host}`);
+  await openVnc(host, s.username);
   patchServer(serverId, { lastSeen: Date.now() });
   return { os, ...copyPassword(s) };
 });
@@ -1677,6 +1718,7 @@ ipcMain.handle('vc:move', async (_e, id, dest, items) => {
   catch (e) { audit({ ...rec, ok: false, error: e.message }); throw e; }
 });
 ipcMain.handle('vc:snapshots', (_e, id, vm) => vsnap.list(...vcLogin(id), String(vm)));
+ipcMain.handle('vc:snapCounts', (_e, id, vms) => vsnap.counts(...vcLogin(id), vms.map(String)));
 ipcMain.handle('vc:bulk', async (_e, id, vms, opts) => {
   const list = vms.map(v => ({ id: String(v.id), name: String(v.name), newName: String(v.newName || '') }));
   if (opts.action === 'rename' && opts.userId) { // a saved user: its password is read here, never sent to the page
@@ -2355,6 +2397,7 @@ function appsData() {
     console.info('Applications: assign sets folded into their applications');
   }
   delete raw.apps;
+  raw.types = raw.types.map(apps.upgradeType); // name / version sources: one row per OS
   return { ...raw, apps: raw.types.map(t => ({ id: t.id, name: t.name, typeId: t.id, familyId: t.familyId || '', serverIds: t.serverIds || [], listId: t.listId || '', rules: t.rules, overrides: {} })) };
 }
 // An app's servers: its own (direct) or those of the Servers List it uses.

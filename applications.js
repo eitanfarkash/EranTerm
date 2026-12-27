@@ -10,17 +10,22 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 const APP_FEATS = {
   logs: { title: 'Logs', icon: '📄', hint: 'load, tail or record on connect; alert on patterns', blank: () => [{ id: uid(), name: '', path: [], when: [], mode: 'load', alert: { pattern: '', level: 'error' } }] },
   http: { title: 'HTTP check', icon: '🌐', hint: 'GET a URL on the server, check code and body', blank: () => ({ url: '', expectCode: 200, expectBody: '' }) },
-  version: { title: 'Version', icon: '🏷', hint: 'command output or HTTP body + regex', blank: () => ({ command: [], regex: '' }) },
+  appName: { title: 'Application name', icon: '🔤', hint: 'as the server reports it: command, registry, conf file or URL', blank: () => ({ command: [], regex: '' }) },
+  version: { title: 'Version', icon: '🏷', hint: 'command, registry, conf file or URL', blank: () => ({ command: [], regex: '' }) },
   processes: { title: 'Processes', icon: '⚙️', hint: 'running count by command line', blank: () => [{ id: uid(), name: '', cmdMatch: '', when: [], min: 1 }] },
   services: { title: 'Services', icon: '🛎', hint: 'systemd / launchd / Windows service is running', blank: () => [{ id: uid(), name: '', service: '', when: [] }] },
   port: { title: 'TCP port', icon: '🔌', hint: 'port answers on localhost', blank: () => '' },
   registry: { title: 'Registry', icon: '🗝', hint: 'Windows only: show values of a key, or warn when one is wrong', blank: () => [{ id: uid(), name: '', key: '', values: [] }] },
   osName: { title: 'Installed name', icon: '📦', hint: 'as Inventory lists it; gives the version', blank: () => [] },
 };
+// Which sources of a name or a version are filled in (both are set up the same way).
+const anyRow = l => !!l?.some(r => String(r.value).trim());
+const verSources = v => ({ cmd: anyRow(v?.command), reg: anyRow(v?.reg), file: anyRow(v?.file), url: anyRow(v?.url) });
+const hasSource = v => Object.values(verSources(v)).some(Boolean) || !!v?.regex;
 // Drop features that hold nothing, so the editor shows only what was really set up.
 const pruneFeats = t => {
   if (!t.http?.url) delete t.http;
-  if (!t.version?.command?.some(r => String(r.value).trim()) && !t.version?.regex) delete t.version;
+  for (const k of ['appName', 'version']) if (!hasSource(t[k])) delete t[k];
   if (t.port === '' || t.port == null) delete t.port;
   for (const k of ['logs', 'processes', 'services', 'osName', 'registry']) if (Array.isArray(t[k]) && !t[k].length) delete t[k];
   return t;
@@ -102,7 +107,7 @@ function initApplications(panel) {
         paint(); onChange();
       } }), f.label))));
   }
-  function rows(o, k, placeholder, addLabel) {
+  function rows(o, k, placeholder, addLabel, rx, oses = Object.keys(APP_OS)) { // rx: placeholder of an optional regex per row
     const box = el('div', { className: 'apps-rows' });
     const draw = () => {
       const l = o[k] ||= [];
@@ -110,14 +115,15 @@ function initApplications(panel) {
       box.replaceChildren(...l.map(r => {
         const t = r.when?.[0];
         const osS = el('select', {}, el('option', { value: '', textContent: 'All' }),
-          ...Object.keys(APP_OS).map(v => el('option', { value: v, textContent: APP_OS[v] })));
+          ...oses.map(v => el('option', { value: v, textContent: APP_OS[v] })));
         osS.value = t?.os || '';
         osS.onchange = () => { if (osS.value) r.when = [{ os: osS.value, flavors: [] }]; else delete r.when; draw(); };
         if (!editing.has(r) && filled(r)) return el('div', { className: 'apps-row apps-lab', title: 'Click to edit', onclick: () => { editing.add(r); draw(); } },
-          osB(r.when), el('code', { textContent: r.value }));
+          osB(r.when), el('code', { textContent: r.value }), rx && r.regex ? badge(`/${r.regex}/`) : null);
         return el('div', { className: 'apps-row' }, osS,
           t && (known[t.os]?.flavors?.length || 0) + (known[t.os]?.families?.length || 0) > 1 ? flavorsDd(t, draw) : el('span', { className: 'apps-ddsp' }),
           inp(r, 'value', { className: 'mono', placeholder }),
+          rx ? inp(r, 'regex', { className: 'mono apps-rx', placeholder: rx, title: 'Regex (optional)' }) : null,
           iconBtn('✓', 'Done', () => { if (filled(r)) { editing.delete(r); draw(); } }, 'icon'),
           iconBtn('✕', 'Remove', () => { l.splice(l.indexOf(r), 1); draw(); }, 'icon danger'));
       }), el('button', { className: 'linkbtn', textContent: addLabel, onclick: () => {
@@ -163,18 +169,50 @@ function initApplications(panel) {
       inp(v, 'service', { className: 'mono', placeholder: 'Service name: nginx · com.acme.agent · W3SVC', required: true })), lbl('Only on', osSel(v, 'when')));
     const regCard = g => {
       const rowsBox = el('div', { className: 'apps-rows' });
+      let from = null; // row being dragged; the order here is the order on the server's card
       const paint = () => rowsBox.replaceChildren(...(g.values ||= []).map((v, i) => {
         const expect = inp(v, 'expect', { className: 'mono', placeholder: 'Expected' }), op = sel(v, 'op', { '': 'Show only', exists: 'Warn if missing', eq: 'Warn unless =', ne: 'Warn if =',
           contains: 'Warn unless contains', regex: 'Warn unless matches regex', gte: 'Warn unless ≥', lte: 'Warn unless ≤' });
         const show = () => { expect.hidden = !v.op || v.op === 'exists'; };
         op.addEventListener('change', show); show();
-        return el('div', { className: 'drow' }, inp(v, 'value', { className: 'mono', placeholder: 'Value name, or (Default)' }), op, expect,
+        const grip = el('span', { className: 'apps-grip', textContent: '⠿', title: 'Drag to reorder' });
+        const row = el('div', { className: 'drow' }, grip, inp(v, 'value', { className: 'mono', placeholder: 'Value name, or (Default)' }),
+          inp(v, 'alias', { placeholder: 'Alias (optional)' }), op, expect,
           iconBtn('✕', 'Remove', () => { g.values.splice(i, 1); paint(); }, 'icon danger'));
-      }), el('button', { className: 'linkbtn', textContent: '＋ Value', onclick: () => { g.values.push({ value: '', op: '', expect: '' }); paint(); } }));
+        grip.onmousedown = () => { row.draggable = true; }; // only the grip drags, so text in the inputs stays selectable
+        grip.onmouseup = () => { row.draggable = false; };
+        row.ondragstart = e => { from = i; e.dataTransfer.effectAllowed = 'move'; };
+        row.ondragend = () => { from = null; row.draggable = false; };
+        row.ondragover = e => { if (from != null) e.preventDefault(); };
+        row.ondrop = e => { e.preventDefault(); if (from == null) return; g.values.splice(i, 0, ...g.values.splice(from, 1)); from = null; paint(); };
+        return row;
+      }), el('button', { className: 'linkbtn', textContent: '＋ Value', onclick: () => { g.values.push({ value: '', alias: '', op: '', expect: '' }); paint(); } }));
       paint();
       return el('div', { className: 'apps-card' }, el('div', { className: 'drow' }, inp(g, 'name', { placeholder: 'Name (optional)' }),
         inp(g, 'key', { className: 'mono w2', placeholder: 'HKLM\\SOFTWARE\\Vendor\\App', required: true })), rowsBox,
       el('small', { className: 'muted', textContent: 'No values listed: all values and subkey names of the key are shown. HKCU is the hive of the SSH user.' }));
+    };
+    // One button per source; it unfolds that source's fields. A dot marks the filled ones.
+    const verForm = (v, feat, what) => { // what: 'Name' or 'Version'
+      for (const k of ['command', 'reg', 'file', 'url']) v[k] ||= [];
+      const rx = `Regex (optional), e.g. ${what === 'Name' ? '^name=(.+)$' : '(\\d+(\\.\\d+)+)'}`;
+      const note = text => el('small', { className: 'muted', textContent: text });
+      const sources = {
+        cmd: ['Command', () => [rows(v, 'command', `{app}/bin/myapp --${what.toLowerCase()}`, `+ ${what} command`, rx)]],
+        reg: ['Registry', () => [rows(v, 'reg', 'Key path: HKLM\\SOFTWARE\\Vendor\\App', '+ Key path', rx, ['windows']),
+          note(`Windows only. The ${what.toLowerCase()} is read from the key: its ${what === 'Name' ? 'DisplayName, ProductName or Name' : 'Version or DisplayVersion'} value, else one with “${what.toLowerCase()}” in its name. To pick a value yourself, end the path with its name.`)]],
+        file: ['Conf file', () => [rows(v, 'file', '{app}/conf/app.conf', '+ File path', rx)]],
+        url: ['URL', () => [rows(v, 'url', `http://localhost:8080/${what.toLowerCase()}`, '+ URL', rx), note('Read on the server.')]],
+      };
+      const filledSrc = verSources(v);
+      return el('div', { className: 'apps-ver' },
+        el('div', { className: 'drow' }, ...Object.entries(sources).map(([k, [text]]) => el('button', {
+          className: 'apps-src' + (openSecs.has(`${feat}:${k}`) ? ' on' : ''), textContent: `${openSecs.has(`${feat}:${k}`) ? '▾' : '▸'} ${text}${filledSrc[k] ? ' •' : ''}`,
+          onclick: () => { openSecs[openSecs.has(`${feat}:${k}`) ? 'delete' : 'add'](`${feat}:${k}`); render(); } }))),
+        ...Object.entries(sources).filter(([k]) => openSecs.has(`${feat}:${k}`)).map(([k, [text, body]]) => el('div', { className: 'apps-card' }, el('div', { className: 'drow' }, el('b', { textContent: text }), el('span', { className: 'grow' }),
+          iconBtn('✓', 'Done', () => { openSecs.delete(`${feat}:${k}`); render(); }, 'icon')), ...body())),
+        v.regex ? lbl('Regex over the HTTP check\'s body', inp(v, 'regex', { className: 'mono' })) : null,
+        el('small', { className: 'muted', textContent: 'Each source takes its first row that fits the server\'s OS. With several sources, the first that answers wins, in this order.' }));
     };
     const out = [
       group('path', 'Application path', () => rows(o, 'path', '/opt/myapp', '+ Application path')),
@@ -184,9 +222,8 @@ function initApplications(panel) {
       has('http') && group('http', 'HTTP check', () => edLine('http', o.http?.url, featKids(o).http, el('div', { className: 'drow' }, inp(o.http, 'url', { className: 'mono w2', placeholder: 'http://localhost:8080/health' }),
         inp(o.http, 'expectCode', { type: 'number', className: 'num', title: 'Expected status code' }),
         inp(o.http, 'expectBody', { className: 'mono', placeholder: 'body regex (optional)' })))),
-      has('version') && group('version', 'Version', () => el('div', {}, rows(o.version, 'command', '{app}/bin/myapp --version', '+ Version command'),
-        edLine('version', o.version?.regex, [el('small', { className: 'muted', textContent: 'Regex' }), badge(`/${o.version?.regex}/`)],
-          lbl('Regex (over the command output or HTTP body)', inp(o.version, 'regex', { className: 'mono', placeholder: '(\\d+(\\.\\d+)+)' }))))),
+      has('appName') && group('appName', 'Application name', () => verForm(o.appName, 'appName', 'Name')),
+      has('version') && group('version', 'Version', () => verForm(o.version, 'version', 'Version')),
       has('logs') && group('logs', 'Logs', () => list(o.logs, () => ({ id: uid(), name: '', path: [], when: [], mode: 'load', alert: { pattern: '', level: 'error' } }), l => {
         l.alert ||= { pattern: '', level: 'error' };
         return el('div', { className: 'apps-card' }, el('div', { className: 'drow' }, inp(l, 'name', { placeholder: 'Name, e.g. Server log', required: true }),
@@ -217,7 +254,10 @@ function initApplications(panel) {
   const clean = o => {
     const rowsOk = l => l?.filter(r => String(r.value).trim());
     if (o.path) o.path = rowsOk(o.path);
-    if (o.version) o.version.command = rowsOk(o.version.command);
+    for (const v of [o.appName, o.version]) {
+      if (!v) continue;
+      for (const k of ['command', 'reg', 'file', 'url']) { v[k] = rowsOk(v[k]) || []; if (!v[k].length && k !== 'command') delete v[k]; }
+    }
     o.logs?.forEach(l => { l.path = rowsOk(l.path); if (!l.alert?.pattern) delete l.alert; });
     if (o.logs) o.logs = o.logs.filter(l => l.name || l.path.length);
     if (o.processes) o.processes = o.processes.filter(p => p.cmdMatch);
@@ -286,17 +326,20 @@ function initApplications(panel) {
   const perOsEls = l => (l || []).filter(r => String(r.value).trim()).map(r => el('div', { className: 'apps-sline' }, osB(r.when), el('code', { textContent: r.value })));
   const line = (main, ...extra) => el('div', { className: 'apps-sline' }, typeof main === 'string' ? el('span', { textContent: main }) : main, ...extra.filter(Boolean));
   const badge = (t, cls = '') => el('span', { className: 'apps-sbadge ' + cls, textContent: t });
+  const srcLines = v => [['', v?.command], ['registry', v?.reg], ['conf file', v?.file], ['URL', v?.url]].flatMap(([kind, l]) =>
+    (l || []).filter(r => String(r.value).trim()).map(r => line(osB(r.when), kind ? badge(kind) : null, el('code', { textContent: r.value }), r.regex ? badge(`/${r.regex}/`) : null)))
+    .concat(v?.regex ? [line(badge(`/${v.regex}/`))] : []);
   // Content of each feature as a list of lines (logs / processes / services: one per item, same order as the data).
   const featKids = c => ({
     path: perOsEls(c.path), osName: perOsEls(c.osName),
     port: c.port ? [line(el('code', { textContent: `localhost:${c.port}` }))] : [],
     http: c.http?.url ? [line(el('code', { textContent: c.http.url })), line(badge(`expect ${c.http.expectCode || 200}`, 'ok'), c.http.expectBody && badge(`/${c.http.expectBody}/`))] : [],
-    version: [...perOsEls(c.version?.command), ...(c.version?.regex ? [line(badge(`/${c.version.regex}/`))] : [])],
+    appName: srcLines(c.appName), version: srcLines(c.version),
     logs: (c.logs || []).map(l => line(el('b', { textContent: l.name || '(no name)' }), badge({ load: 'load', tail: '● tail', record: '⏺ record', none: 'off' }[l.mode || 'none'], l.mode),
       l.alert?.pattern && badge(`🔔 /${l.alert.pattern}/`, l.alert.level), l.when?.length ? osB(l.when) : null)),
     processes: (c.processes || []).map(x => line(el('b', { textContent: x.name || x.cmdMatch }), badge(`≥ ${x.min ?? 1}`), x.when?.length ? osB(x.when) : null)),
     registry: (c.registry || []).map(g => line(el('b', { textContent: g.name || g.key }), g.name ? el('code', { textContent: g.key }) : null,
-      badge(g.values?.length ? g.values.map(v => v.value).join(', ') : 'all'), g.values?.some(v => v.op) ? badge('🔔 check', 'warn') : null)),
+      badge(g.values?.length ? g.values.map(v => v.alias || v.value).join(', ') : 'all'), g.values?.some(v => v.op) ? badge('🔔 check', 'warn') : null)),
     services: (c.services || []).map(v => line(el('b', { textContent: v.name || v.service }), v.name ? el('code', { textContent: v.service }) : null, v.when?.length ? osB(v.when) : null)),
   });
   // Section card (no folding: rows/lines inside show as labels and open one at a time).
@@ -311,7 +354,7 @@ function initApplications(panel) {
       el('header', {}, el('span', { className: 'apps-ficon', textContent: icon }), el('b', { textContent: title }), el('small', { textContent: kids.length > 1 ? String(kids.length) : '' })), ...kids) : null);
     const tiles = [
       tile('📁', 'Application path', K.path, true), tile('📦', 'Installed name', K.osName), tile('🔌', 'TCP port', K.port), tile('🌐', 'HTTP check', K.http),
-      tile('🏷', 'Version', K.version), tile('📄', 'Logs', K.logs, true), tile('⚙️', 'Processes', K.processes), tile('🛎', 'Services', K.services), tile('🗝', 'Registry', K.registry, true),
+      tile('🔤', 'Application name', K.appName), tile('🏷', 'Version', K.version), tile('📄', 'Logs', K.logs, true), tile('⚙️', 'Processes', K.processes), tile('🛎', 'Services', K.services), tile('🗝', 'Registry', K.registry, true),
     ].filter(Boolean);
     return el('div', { className: 'apps-sum' },
       el('div', { className: 'apps-sumhead' }, badge(`⏱ every ${c.intervalSec || 300}s`), badge(`${tiles.length} feature${tiles.length === 1 ? '' : 's'}`)),

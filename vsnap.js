@@ -203,6 +203,25 @@ async function readList(api, vm) {
 }
 const list = (vc, password, vm) => withSession(vc, password, api => readList(api, vm));
 
+// How many snapshots each of vms has → { id: n }, without the ones that have none. One query per 100 VMs, not one per VM.
+const counts = (vc, password, vms) => withSession(vc, password, async api => {
+  const out = {}, total = nodes => nodes.reduce((n, x) => n + 1 + total(all(x, 'childSnapshotList')), 0);
+  for (let i = 0; i < vms.length; i += 100) {
+    let page = one(await api.call('RetrievePropertiesEx', 'PropertyCollector', 'propertyCollector',
+      `<specSet><propSet><type>VirtualMachine</type><pathSet>snapshot</pathSet></propSet>${vms.slice(i, i + 100)
+        .map(id => `<objectSet><obj type="VirtualMachine">${escape(id)}</obj></objectSet>`).join('')}</specSet><options/>`), 'returnval');
+    while (page) {
+      for (const o of all(page, 'objects')) {
+        const n = total(all(one(o, 'propSet', 'val'), 'rootSnapshotList'));
+        if (n) out[str(o, 'obj')] = n;
+      }
+      const token = str(page, 'token'); // vCenter may split even one batch
+      page = token ? one(await api.call('ContinueRetrievePropertiesEx', 'PropertyCollector', 'propertyCollector', `<token>${escape(token)}</token>`), 'returnval') : null;
+    }
+  }
+  return out;
+});
+
 // ---------- where a VM came from ----------
 const ORIGIN_EVENTS = ['VmClonedEvent', 'VmDeployedEvent', 'CustomizationSucceeded', 'CustomizationFailed'];
 // → { from: { kind: 'vm' | 'template', name } | null, custom: 'done' | 'failed' | 'pending' | 'none' }.
@@ -262,4 +281,4 @@ async function run(vc, password, vms, options, pollMs, onItem = () => {}) {
   }, pollMs);
 }
 
-module.exports = { origin, createFolder, moveInto, parseXml, list, run, recentTasks, closeFeeds, HOSTNAME };
+module.exports = { counts, origin, createFolder, moveInto, parseXml, list, run, recentTasks, closeFeeds, HOSTNAME };

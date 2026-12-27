@@ -74,13 +74,54 @@ function regOk(v, have) {
 function regResult(g, raw) {
   const all = raw?.values || {}, lower = Object.fromEntries(Object.entries(all).map(([k, x]) => [k.toLowerCase(), x]));
   const rows = g.values.length
-    ? g.values.map(v => { const have = lower[regName(v.value).toLowerCase()] ?? null; return { name: v.value, value: have, op: v.op, expect: v.expect, ok: regOk(v, have) }; })
+    ? g.values.map(v => { const have = lower[regName(v.value).toLowerCase()] ?? null; return { name: v.value, alias: v.alias, value: have, op: v.op, expect: v.expect, ok: regOk(v, have) }; })
     : Object.entries(all).map(([n, value]) => ({ name: n || '(Default)', value, op: '', expect: '', ok: true }));
-  return { name: g.name, key: g.key, found: !!raw?.found, rows, subkeys: g.values.length ? [] : raw?.subkeys || [] };
+  return { name: g.name, alias: g.alias, key: g.key, found: !!raw?.found, rows, subkeys: g.values.length ? [] : raw?.subkeys || [] };
 }
 const REG_OPS = { exists: 'exists', eq: '=', ne: '≠', contains: 'contains', regex: 'matches', gte: '≥', lte: '≤' };
-const regWhy = x => `${x.g}: ${x.name} ${x.value == null ? 'is missing' : `is "${x.value}"`}${x.op === 'exists' ? '' : `, expected ${REG_OPS[x.op]} ${x.expect}`}`;
-const regChecks = list => (list || []).flatMap(g => g.rows.filter(x => x.op).map(x => ({ ...x, g: g.name, id: `${g.name}/${x.name}/${x.op}/${x.expect}` })));
+const regWhy = x => `${x.g}: ${x.alias || x.name} ${x.value == null ? 'is missing' : `is "${x.value}"`}${x.op === 'exists' ? '' : `, expected ${REG_OPS[x.op]} ${x.expect}`}`;
+const regChecks = list => (list || []).flatMap(g => g.rows.filter(x => x.op).map(x => ({ ...x, g: g.name, id: `${g.key}/${x.name}/${x.op}/${x.expect}` })));
+
+// The application's name and its version are found the same way, each from its own sources: command, reg (registry),
+// file (conf file) and url. A source is an ordered list of rows {when, value, regex}: one per OS where needed.
+// upgradeSources brings the earlier shapes to that one (a shared command regex, one object per source).
+function upgradeSources(v) {
+  if (!v) return v;
+  const n = { ...v }, list = x => (typeof x === 'string' ? (x ? [{ value: x }] : []) : x);
+  const withRx = (rows, rx) => rows.map(r => (rx && !r.regex ? { ...r, regex: rx } : r));
+  if (v.command) {
+    n.command = list(v.command);
+    if (v.regex && n.command.length) { n.command = withRx(n.command, v.regex); delete n.regex; } // left: the HTTP body's regex
+  }
+  const { reg, file, url } = v;
+  if (reg && !Array.isArray(reg)) n.reg = reg.key ? [{ value: [reg.key, reg.value].filter(Boolean).join('\\'), ...(reg.regex ? { regex: reg.regex } : {}) }] : [];
+  if (file && !Array.isArray(file)) n.file = withRx(list(file.path) || [], file.regex);
+  if (url && !Array.isArray(url)) n.url = url.url ? [{ value: url.url, ...(url.regex ? { regex: url.regex } : {}) }] : [];
+  return n;
+}
+const upgradeType = t => ({ ...t, ...(t.version ? { version: upgradeSources(t.version) } : {}), ...(t.appName ? { appName: upgradeSources(t.appName) } : {}) });
+// p is the config key prefix: versionCmd / nameCmd, versionReg / nameReg, ... Each source takes its first row for this OS.
+function sourcesOf(raw, p, sys, sub) {
+  const v = upgradeSources(raw) || {};
+  const row = l => l?.find(e => String(e.value || '').trim() && appliesTo(e.when, sys));
+  const cmd = row(v.command), reg = sys?.os === 'windows' ? row(v.reg) : null, file = row(v.file), url = row(v.url);
+  const out = { [`${p}Cmd`]: sub(cmd?.value) || null, [`${p}Regex`]: cmd?.regex || v.regex || null };
+  if (reg) out[`${p}Reg`] = { key: regPath(reg.value), regex: reg.regex || null };
+  if (file) out[`${p}File`] = { path: sub(file.value.trim()), regex: file.regex || null };
+  if (url) out[`${p}Url`] = { url: url.value.trim(), regex: url.regex || null };
+  return out;
+}
+// [config key prefix, section marker prefix]
+const SOURCES = [['version', 'V', 'VERSION'], ['name', 'N', 'NAME']];
+// Which value of a registry key is the version / the name: these first, then any value with the word in its name.
+const REG_PICK = { version: ['version', 'displayversion', 'productversion', 'currentversion'], name: ['displayname', 'productname', 'name'] };
+// all / leaf: RegKey's answers for the path as a key, and for its last part as a value of the key above.
+function regFrom(p, all, leaf) {
+  if (!all?.found) return Object.values(leaf?.values || {})[0] ?? null; // the path ends with a value name
+  const values = Object.fromEntries(Object.entries(all.values).map(([k, x]) => [k.toLowerCase(), x]));
+  const like = Object.keys(values).sort().find(k => k.includes(p) && (p !== 'version' || /\d/.test(values[k])));
+  return values[REG_PICK[p].find(n => values[n] != null) ?? like ?? ''] ?? null; // '' = (Default)
+}
 
 // ---- resolve: type + app overrides -> flat config for one server's OS ----
 function resolve(app, type, sys) {
@@ -89,13 +130,14 @@ function resolve(app, type, sys) {
   const sub = s => (s == null ? s : String(s).replaceAll('{app}', path));
   return {
     path, port: c.port || null, http: c.http?.url ? c.http : null,
-    versionCmd: sub(pick(c.version?.command, sys)) || null, versionRegex: c.version?.regex || null,
+    ...sourcesOf(c.version, 'version', sys, sub),
+    ...sourcesOf(c.appName, 'name', sys, sub),
     osName: pick(c.osName, sys) || null, // name as listed in Inventory (Apps, then Packages)
     logs: (c.logs || []).filter(l => appliesTo(l.when, sys)).map(l => ({ id: l.id, name: l.name, path: logFile(sub(pick(l.path, sys)), l.name), mode: l.mode || 'none', alert: l.alert || null })).filter(l => l.path),
     processes: (c.processes || []).filter(p => appliesTo(p.when, sys) && p.cmdMatch).map(p => ({ id: p.id, name: p.name, cmdMatch: p.cmdMatch, min: p.min ?? 1 })),
     services: (c.services || []).filter(v => appliesTo(v.when, sys) && v.service).map(v => ({ id: v.id, name: v.name || v.service, service: v.service })),
-    registry: sys?.os !== 'windows' ? [] : (c.registry || []).map(g => ({ id: g.id, name: g.name || g.key, key: regPath(g.key),
-      values: (g.values || []).filter(v => String(v.value || '').trim()).map(v => ({ value: v.value.trim(), op: v.op || '', expect: String(v.expect ?? '').trim() })) })).filter(g => g.key),
+    registry: sys?.os !== 'windows' ? [] : (c.registry || []).map(g => ({ id: g.id, name: g.name || regPath(g.key).split('\\').pop(), alias: g.name || '', key: regPath(g.key),
+      values: (g.values || []).filter(v => String(v.value || '').trim()).map(v => ({ value: v.value.trim(), alias: String(v.alias || '').trim(), op: v.op || '', expect: String(v.expect ?? '').trim() })) })).filter(g => g.key),
   };
 }
 
@@ -107,7 +149,11 @@ function posixScript(cfg, offsets) {
   const s = [];
   if (cfg.port) s.push(`echo @@PORT@@; if nc -z -w3 127.0.0.1 ${+cfg.port} >/dev/null 2>&1 || bash -c '</dev/tcp/127.0.0.1/${+cfg.port}' >/dev/null 2>&1; then echo open; else echo closed; fi`);
   if (cfg.http) s.push(`b=$(curl -s -m10 -w '\\n%{http_code}' ${shq(cfg.http.url)} 2>/dev/null); echo @@HTTP@@; echo "$b" | tail -n 1; echo @@BODY@@; echo "$b" | sed '$d' | head -c 4096`);
-  if (cfg.versionCmd) s.push(`echo @@VERSION@@; ( ${cfg.versionCmd} ) 2>&1 | head -n 20`);
+  for (const [p, m, cmd] of SOURCES) {
+    if (cfg[`${p}Cmd`]) s.push(`echo @@${cmd}@@; ( ${cfg[`${p}Cmd`]} ) 2>&1 | head -n 20`);
+    if (cfg[`${p}File`]) s.push(`echo @@${m}FILE@@; head -c 65536 ${shq(cfg[`${p}File`].path)} 2>/dev/null; echo`);
+    if (cfg[`${p}Url`]) s.push(`echo @@${m}URL@@; curl -s -m10 ${shq(cfg[`${p}Url`].url)} 2>/dev/null | head -c 65536; echo`);
+  }
   // ponytail: drop our own shell and its parent from the count (their command line contains the pattern)
   for (const p of cfg.processes) s.push(`echo @@PROC:${p.id}@@; pgrep -f -- ${shq(p.cmdMatch)} | grep -vx -e $$ -e $PPID | wc -l`);
   // Services: 'running' or the manager's own word (inactive, failed, stopped…). systemd, then SysV service, then launchd.
@@ -127,15 +173,25 @@ function windowsScript(cfg, offsets) {
   if (cfg.port) s.push(`'@@PORT@@'; if ((Test-NetConnection -ComputerName 127.0.0.1 -Port ${+cfg.port} -WarningAction SilentlyContinue).TcpTestSucceeded) {'open'} else {'closed'}`);
   if (cfg.http) s.push(`$b=''; try { $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 10 -Uri ${psq(cfg.http.url)}; $c=[int]$r.StatusCode; $b="$($r.Content)" } catch { $c = if ($_.Exception.Response) {[int]$_.Exception.Response.StatusCode} else {0} }
 '@@HTTP@@'; $c; '@@BODY@@'; $b.Substring(0, [Math]::Min(4096, $b.Length))`);
-  if (cfg.versionCmd) s.push(`'@@VERSION@@'; cmd /c ${psq(cfg.versionCmd)} 2>&1 | Select-Object -First 20`);
+  for (const [p, m, cmd] of SOURCES) {
+    if (cfg[`${p}Cmd`]) s.push(`'@@${cmd}@@'; cmd /c ${psq(cfg[`${p}Cmd`])} 2>&1 | Select-Object -First 20`);
+    if (cfg[`${p}File`]) s.push(`'@@${m}FILE@@'; (Get-Content -LiteralPath ${psq(cfg[`${p}File`].path)} -TotalCount 1000) -join [char]10`);
+    if (cfg[`${p}Url`]) s.push(`'@@${m}URL@@'; try { "$((Invoke-WebRequest -UseBasicParsing -TimeoutSec 10 -Uri ${psq(cfg[`${p}Url`].url)}).Content)" } catch {}`);
+  }
   for (const p of cfg.processes) s.push(`'@@PROC:${p.id}@@'; @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match ${psq(p.cmdMatch)} -and $_.ProcessId -ne $PID }).Count`);
   for (const v of cfg.services || []) s.push(`'@@SVC:${v.id}@@'; $sv = Get-Service -Name ${psq(v.service)} -ErrorAction SilentlyContinue; if ($sv) { "$($sv.Status)".ToLower() } else { 'not found' }`);
   // One JSON line per key: the asked values, or ($n empty) all values and subkey names.
   // A function once, then a short call per key: Windows limits the command line. ponytail: 100 values / subkeys, 500 characters a value.
-  if (cfg.registry?.length) s.push(`function RegKey($p, $n) { $k = Get-Item -LiteralPath "Registry::$p"; $v=@{}; $sk=@()
+  if (cfg.registry?.length || cfg.versionReg || cfg.nameReg) s.push(`function RegKey($p, $n) { $k = Get-Item -LiteralPath "Registry::$p"; $v=@{}; $sk=@()
 if ($k) { if ($null -eq $n) { $n = @($k.GetValueNames() | Select-Object -First 100); $sk = @($k.GetSubKeyNames() | Select-Object -First 100) }
-foreach ($i in $n) { $x = $k.GetValue($i); if ($null -ne $x) { $t = @($x) -join ' '; $v[$i] = $t.Substring(0, [Math]::Min(500, $t.Length)) } } }
+foreach ($i in $n) { $x = $k.GetValue($i, $null, 'DoNotExpandEnvironmentNames'); if ($null -ne $x) { $t = if ($x -is [byte[]]) { @($x | ForEach-Object { $_.ToString('x2') }) -join ' ' } else { @($x) -join ' ' }; $v[$i] = $t.Substring(0, [Math]::Min(500, $t.Length)) } } }
 @{found=[bool]$k; values=$v; subkeys=$sk} | ConvertTo-Json -Compress }`);
+  // Ask the path both ways: as a key (all its values) and as "key above + value name".
+  for (const [p, m] of SOURCES) {
+    const r = cfg[`${p}Reg`], i = r ? r.key.lastIndexOf('\\') : -1;
+    if (r) s.push(`'@@${m}REG@@'; RegKey ${psq(r.key)}`);
+    if (i > 0) s.push(`'@@${m}REGP@@'; RegKey ${psq(r.key.slice(0, i))} @(${psq(regName(r.key.slice(i + 1)))})`);
+  }
   for (const g of cfg.registry || []) s.push(`'@@REG:${g.id}@@'; RegKey ${psq(g.key)}${g.values.length ? ` @(${g.values.map(v => psq(regName(v.value))).join(',')})` : ''}`);
   for (const l of cfg.logs) {
     const o = offOf(offsets, l.path);
@@ -164,11 +220,28 @@ function parseCheck(out, cfg) {
     const { expectCode = 200, expectBody } = cfg.http || {};
     r.httpOk = r.httpCode === +expectCode && (!expectBody || new RegExp(expectBody).test(txt('BODY')));
   }
-  const vt = cfg.versionCmd ? txt('VERSION') : txt('BODY');
-  if (vt.trim()) {
-    const m = cfg.versionRegex ? vt.match(new RegExp(cfg.versionRegex)) : [vt.trim().split('\n')[0]];
-    r.version = m ? (m[1] ?? m[0]) : null;
-  }
+  // Text of a source -> the regex's group (or whole match); without a regex the first line.
+  const grab = (text, re) => {
+    if (!text.trim()) return null;
+    if (!re) return text.trim().split('\n')[0].trim();
+    try { const m = text.match(new RegExp(re, 'm')); return m ? (m[1] ?? m[0]) : null; } catch { return null; }
+  };
+  // The first source that answers wins: command, registry, conf file, URL. No source but a regex: the HTTP check's body.
+  // Nothing defined: nothing found.
+  const find = (p, m, cmd) => {
+    const found = [], regex = cfg[`${p}Regex`], reg = cfg[`${p}Reg`];
+    if (cfg[`${p}Cmd`]) found.push(grab(txt(cmd), regex));
+    if (reg) {
+      const json = sect => { try { return JSON.parse(txt(sect).trim()); } catch { return null; /* no answer */ } };
+      found.push(grab(String(regFrom(p, json(`${m}REG`), json(`${m}REGP`)) ?? ''), reg.regex));
+    }
+    for (const [src, sect] of [[cfg[`${p}File`], `${m}FILE`], [cfg[`${p}Url`], `${m}URL`]]) if (src) found.push(grab(txt(sect), src.regex));
+    if (!found.length && regex) found.push(grab(txt('BODY'), regex));
+    return found.find(Boolean) ?? null;
+  };
+  r.version = find(...SOURCES[0]);
+  const appName = find(...SOURCES[1]);
+  if (appName) r.appName = appName;
   for (const p of cfg.processes) if (sec['PROC:' + p.id]) r.processes[p.id] = parseInt(txt('PROC:' + p.id), 10) || 0;
   r.services = {};
   for (const v of cfg.services || []) if (sec['SVC:' + v.id]) r.services[v.id] = txt('SVC:' + v.id).trim().split('\n')[0] || 'unknown';
@@ -197,6 +270,7 @@ function evaluate(prev, r, cfg) {
     status, path: cfg.path, port: r.port, httpCode: r.httpCode, version: r.version,
     processes: Object.fromEntries(cfg.processes.map(p => [p.name, cnt(p)])), services: Object.fromEntries((cfg.services || []).map(v => [v.name, svc(v)])), logOffset: r.offsets, at: Date.now(),
     ...(r.registry?.length ? { registry: r.registry } : {}),
+    ...(r.appName ? { appName: r.appName } : {}),
   };
   const events = [];
   const why = [r.port === false && `port ${cfg.port} closed`, ...lowProcs.map(p => `${p.name}: ${cnt(p)}/${p.min}`), ...downSvcs.map(v => `service ${v.name} ${svc(v)}`), r.httpOk === false && `HTTP ${r.httpCode}`, ...badReg.map(regWhy)].filter(Boolean).join(', ');
@@ -216,7 +290,7 @@ function evaluate(prev, r, cfg) {
   const before = new Map(regChecks(prev?.registry).map(x => [x.id, x.ok]));
   for (const x of checks) {
     if (!before.has(x.id) || before.get(x.id) === x.ok) continue;
-    events.push(x.ok ? { level: 'info', title: `Registry ${x.name} OK`, body: `${x.g}: ${x.value}` } : { level: 'warn', title: `Registry ${x.name}`, body: regWhy(x) });
+    events.push(x.ok ? { level: 'info', title: `Registry ${x.alias || x.name} OK`, body: `${x.g}: ${x.value}` } : { level: 'warn', title: `Registry ${x.alias || x.name}`, body: regWhy(x) });
   }
   for (const h of r.logHits) events.push({ level: h.level, title: `${h.name}: ${h.lines.length} match${h.lines.length > 1 ? 'es' : ''}`, body: h.lines.join('\n') });
   return { info, events };
@@ -262,4 +336,4 @@ const assignedIds = (doc, a, servers) => [...new Set([
 // Live tails: the alert level if the line matches, else null.
 const matchLine = (line, alert) => { try { return alert?.pattern && new RegExp(alert.pattern).test(line) ? alert.level || 'error' : null; } catch { return null; } };
 
-module.exports = { ipMatch, ruleMatch, assignedIds, KNOWN_OS, appliesTo, pick, osFactsCmd, osFactsWinCmd, parseOsFacts, resolve, checkScript, parseCheck, evaluate, matchLine };
+module.exports = { upgradeType, ipMatch, ruleMatch, assignedIds, KNOWN_OS, appliesTo, pick, osFactsCmd, osFactsWinCmd, parseOsFacts, resolve, checkScript, parseCheck, evaluate, matchLine };
