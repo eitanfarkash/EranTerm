@@ -170,6 +170,18 @@ contextBridge.exposeInMainWorld('api', {
     stats: (connId, sudo) => ipcRenderer.invoke('docker:stats', connId, sudo),
     action: (connId, action, name, sudo) => ipcRenderer.invoke('docker:action', connId, action, name, sudo),
   },
+  plugins: {
+    state: on => ipcRenderer.send('plugins:state', on),
+    onToggle: cb => ipcRenderer.on('ui:plugin', (_e, id, on) => cb(id, on)),
+  },
+  parallels: {
+    has: connId => ipcRenderer.invoke('parallels:has', connId),
+    host: connId => ipcRenderer.invoke('parallels:host', connId),
+    run: (connId, op, args) => ipcRenderer.invoke('parallels:run', connId, op, args),
+    snapshots: (connId, id) => ipcRenderer.invoke('parallels:snapshots', connId, id),
+    screen: ip => ipcRenderer.invoke('parallels:screen', ip),
+    identity: (connId, name, os, keepRunning) => ipcRenderer.invoke('parallels:identity', connId, name, os, keepRunning),
+  },
   screens: {
     list: connId => ipcRenderer.invoke('screens:list', connId),
     action: (connId, action, id, name) => ipcRenderer.invoke('screens:action', connId, action, id, name),

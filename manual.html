@@ -67,6 +67,7 @@
     <a href="#logs">Logs</a>
     <a href="#metrics">Metrics &amp; alerts</a>
     <a href="#docker">Docker</a>
+    <a href="#parallels">Parallels</a>
     <a href="#screens">Screens</a>
     <a href="#deploy">Deployments</a>
     <a href="#ai">AI assistant</a>
@@ -323,6 +324,18 @@ journalctl -u {{service}} -n {{lines}} --no-pager</code></pre>
     <li>Column titles of the tables stay at the top while you scroll.</li>
     <li>Set an alert limit on any gauge, and EranTerm notifies you when the server goes over it.</li>
     <li>Maintenance actions: <b>Clear cache / buffers</b>, <b>Clean disk</b> (temp files and old logs), and ending a process. These need root, so the user needs passwordless sudo or a saved password.</li>
+  </ul>
+
+  <h2 id="parallels">Parallels</h2>
+  <ul>
+    <li>Switch it on with <b>Plugins → Parallels Desktop</b> in the application menu. The same menu switches vCenter, Docker, GNU Screen and Applications.</li>
+    <li>It needs Parallels Desktop <b>Pro or Business</b> on the Mac (they include <code>prlctl</code>), Remote Login, and a server entry for the macOS user who owns the virtual machines.</li>
+    <li><b>▣ Parallels</b> appears in that Mac's side menu, and in the home side menu, which lists every such Mac together.</li>
+    <li>Each row has icon buttons (hover for the name): start / resume, shut down, restart, suspend, clone, snapshots, edit, and <b>⋯</b> (force stop, add as server, Screen Sharing, convert to template, delete).</li>
+    <li><b>＋ New VM</b> copies a template or a stopped virtual machine, with optional CPU, memory and network. Delete asks you to type the name.</li>
+    <li>A copy gets a new VM ID and network address. <b>Unique identity</b> also starts it and, through Parallels Tools, sets its own computer name, SSH host keys and (Linux) machine ID. It does not change a Mac's serial number / hardware UUID or a Windows SID.</li>
+    <li>Add as server and Screen Sharing need the virtual machine on <b>Bridged</b> networking. macOS allows two running macOS virtual machines per Mac.</li>
+    <li>Cmd-click or Shift-click selects several, to start, shut down or suspend them together.</li>
   </ul>
 
   <h2 id="docker">Docker</h2>

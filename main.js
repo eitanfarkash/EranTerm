@@ -14,6 +14,7 @@ const { killCmd, DROP_CACHES_CMD, SCAN_CMD, parseScan, cleanCmd, execPty, SUDO_M
 const winlogs = require('./winlogs');
 const { invCmd, parseInv, svcCmd, winKillCmd } = require('./inventory');
 const docker = require('./docker');
+const parallels = require('./parallels');
 const screens = require('./screens');
 const shellhist = require('./shellhist');
 const { shq, buildRdp, remoteDir, AI_PROVIDERS, validModel, normModel, parseCliModels, buildAiRequest, parseAiResponse, buildModelsRequest, parseModels, hostKeyDecision, fmtSize, cleanParents, groupPath, groupsUnder, histPolicy, mergeVcHist } = require('./util');
@@ -453,6 +454,14 @@ function showVersion() {
     buttons: ['OK', 'Check for Updates…'],
   }).then(r => { if (r.response === 1) checkUpdates(true); });
 }
+// Plugins menu: optional features the user switches on. The renderer holds the choice and reports it here.
+const PLUGINS = [['vcenter', 'vCenter'], ['parallels', 'Parallels Desktop'], ['docker', 'Docker'], ['screens', 'GNU Screen'], ['apps', 'Applications']];
+let pluginsOn = {};
+ipcMain.on('plugins:state', (_e, on) => {
+  if (PLUGINS.every(([id]) => !!on?.[id] === !!pluginsOn[id])) return;
+  pluginsOn = on || {};
+  buildMenu();
+});
 function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     // Explicit labels: the role defaults use the internal app name ("Quit EraTerm").
@@ -465,7 +474,9 @@ function buildMenu() {
     ] }] : []),
     process.platform === 'darwin' ? { role: 'fileMenu' } : { label: 'File', submenu: [
       { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: () => send('ui:settings') }, { type: 'separator' }, { role: 'quit' }] },
-    { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' },
+    { role: 'editMenu' }, { role: 'viewMenu' },
+    { label: 'Plugins', submenu: PLUGINS.map(([id, label]) => ({ id: `plugin-${id}`, label, type: 'checkbox', checked: !!pluginsOn[id], click: m => send('ui:plugin', id, m.checked) })) },
+    { role: 'windowMenu' },
     { role: 'help', submenu: [
       { label: `Version ${app.getVersion()}`, click: showVersion },
       { label: 'User Manual', accelerator: 'F1', click: () => openManual() },
@@ -1351,6 +1362,38 @@ const DOCKER_CPUS_CMD = 'docker info --format "{{.NCPU}}"';
 ipcMain.handle('docker:stats', async (_e, connId, sudo) => {
   const [st, cpus] = await Promise.all([dockerRun(connId, docker.STATS_CMD, !!sudo), dockerRun(connId, DOCKER_CPUS_CMD, !!sudo).catch(() => null)]);
   return docker.parseStats(st.out, parseInt(cpus?.out, 10));
+});
+// Parallels (feature 'parallels'): a Mac's VMs through prlctl. has: whether the Mac has any to manage.
+ipcMain.handle('parallels:has', async (_e, connId) => (await connOs(connId)) === 'macos'
+  && exec(getConn(connId).conn, parallels.HAS_CMD, true).then(() => true, () => false));
+ipcMain.handle('parallels:host', async (_e, connId) => parallels.parseHost(await exec(getConn(connId).conn, parallels.HOST_CMD, true)));
+ipcMain.handle('parallels:run', async (_e, connId, op, args) => {
+  const [first, ...rest] = parallels.commands(String(op), args); // all checked before anything runs
+  await exec(getConn(connId).conn, first, true);
+  for (const c of rest) await exec(getConn(connId).conn, c, true).catch(e => { throw new Error(op === 'create' ? `Created, but: ${e.message}` : e.message); });
+});
+// A new clone: start it, wait for Parallels Tools, give the guest its own name and keys, restart so they apply.
+ipcMain.handle('parallels:identity', async (_e, connId, vm, os, keepRunning) => {
+  const run = cmd => exec(getConn(connId).conn, cmd, true), ref = String(vm);
+  const host = vcenter.hostnameFor(ref, /^win/.test(String(os)));
+  const script = parallels.identityCmd(ref, String(os), host); // checked before anything starts
+  await run(parallels.powerCmd(ref, 'start'));
+  for (const end = Date.now() + 240000; ;) {
+    try { await run(parallels.readyCmd(ref)); break; }
+    catch (e) {
+      if (Date.now() > end) throw new Error(`Parallels Tools did not answer, so the identity is unchanged (${e.message})`);
+      await new Promise(r => setTimeout(r, 5000));
+    }
+  }
+  await run(script);
+  await run(parallels.powerCmd(ref, keepRunning ? 'restart' : 'stop'));
+  return host;
+});
+ipcMain.handle('parallels:snapshots', async (_e, connId, id) => parallels.parseSnapshots(await exec(getConn(connId).conn, parallels.snapListCmd(String(id)), true)));
+// Screen Sharing straight into a guest; an IPv4 address only, since it comes from the guest.
+ipcMain.handle('parallels:screen', (_e, ip) => {
+  if (!net.isIPv4(String(ip))) throw new Error('No IPv4 address');
+  return shell.openExternal(`vnc://${ip}`);
 });
 ipcMain.handle('maint:dropCaches', (_e, connId) => sudoExec(connId, DROP_CACHES_CMD));
 // Scan with root if possible (sizes under /var/log need it); fall back to what the user can see.
