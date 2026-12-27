@@ -2241,6 +2241,7 @@ async function openSettings(focusKey = false) {
   f.elements.availApp.checked = aiSettings.avail.notifyApp;
   f.elements.availOs.checked = aiSettings.avail.notifyOs;
   f.elements.availEnv.checked = aiSettings.avail.followEnv;
+  f.elements.availAwake.value = aiSettings.avail.awakeMin;
   paintKa();
   f.elements.notify.checked = notifyOn();
   f.elements.defaultPanel.value = defaultPanel();
@@ -2515,7 +2516,7 @@ function renderBkTree() {
 }
 // Settings tab: what the backup holds, then every setting as a compact name/value list.
 const BK_LABELS = { aiProvider: 'AI provider', autoUpdate: 'Automatic updates', updateEvery: 'Check for updates', updateNotify: 'Update notifications',
-  'avail.on': 'Keep alive', 'avail.intervalSec': 'Keep-alive interval', 'avail.notifyApp': 'Notify in the app', 'avail.notifyOs': 'Notify in macOS' };
+  'avail.on': 'Keep alive', 'avail.intervalSec': 'Keep-alive interval', 'avail.notifyApp': 'Notify in the app', 'avail.notifyOs': 'Notify in macOS', 'avail.awakeMin': 'Stay awake after lock (min)' };
 function renderBkSettings() {
   const f = bkData.files || {}, n = v => (Array.isArray(v) ? v.length : v && typeof v === 'object' ? Object.keys(v).length : 0);
   const counts = [['Servers', f['servers.json']], ['Groups', f['groups.json']], ['Environments', f['environments.json']?.envs], ['Saved users', f['users.json']],
@@ -2700,10 +2701,10 @@ $('#settingsForm').addEventListener('submit', async e => {
       await api.settings.setLog({ logToFile: f.logToFile.checked, logDir: f.logDir.value, logMaxMB: +f.logMaxMB.value, logKeep: +f.logKeep.value });
     }
     if (f.availOn.checked !== aiSettings.avail.on || Number(f.availSec.value) !== aiSettings.avail.intervalSec
-      || f.availApp.checked !== aiSettings.avail.notifyApp || f.availOs.checked !== aiSettings.avail.notifyOs || f.availEnv.checked !== aiSettings.avail.followEnv) {
-      await api.settings.setAvail({ on: f.availOn.checked, intervalSec: f.availSec.value, notifyApp: f.availApp.checked, notifyOs: f.availOs.checked, followEnv: f.availEnv.checked });
+      || f.availApp.checked !== aiSettings.avail.notifyApp || f.availOs.checked !== aiSettings.avail.notifyOs || f.availEnv.checked !== aiSettings.avail.followEnv || Number(f.availAwake.value) !== aiSettings.avail.awakeMin) {
+      await api.settings.setAvail({ on: f.availOn.checked, intervalSec: f.availSec.value, notifyApp: f.availApp.checked, notifyOs: f.availOs.checked, followEnv: f.availEnv.checked, awakeMin: f.availAwake.value });
       availNotify = { notifyApp: f.availApp.checked, notifyOs: f.availOs.checked };
-      aiSettings.avail = { ...aiSettings.avail, on: f.availOn.checked, intervalSec: Math.max(10, Number(f.availSec.value) || 60) }; // the server form's "Disabled" label reads it
+      aiSettings.avail = { ...aiSettings.avail, on: f.availOn.checked, intervalSec: Math.max(10, Number(f.availSec.value) || 60), notifyApp: f.availApp.checked, notifyOs: f.availOs.checked, followEnv: f.availEnv.checked, awakeMin: Math.min(1440, Math.max(0, Math.round(Number(f.availAwake.value)) || 0)) }; // the server form's "Disabled" label reads it
     }
     const vh = { on: f.vcHistOn.checked, ...histPolicy({ by: f.vcHistBy.value, count: f.vcHistCount.value, days: f.vcHistDays.value }) };
     if (JSON.stringify(vh) !== JSON.stringify(aiSettings.vcHist)) await api.settings.setVcHist(vh);

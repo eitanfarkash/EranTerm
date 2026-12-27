@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, ipcMain, safeStorage, dialog, shell, clipboard, Menu, Notification, screen } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, safeStorage, dialog, shell, clipboard, Menu, Notification, screen, powerMonitor, powerSaveBlocker } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const { Client } = require('ssh2');
 const fs = require('node:fs');
@@ -240,7 +240,7 @@ const AUDIT = {
   'settings:setAi': a => ({ action: 'settings.ai', detail: `${a.provider}${a.model ? ' · ' + a.model : ''}${a.key ? ' · new key' : ''}` }),
   'settings:setRdpClient': c => ({ action: 'settings.rdpClient', detail: c }),
   'settings:setVcHist': a => ({ action: 'settings.vcHistory', detail: a.on ? `on · last ${a.by === 'days' ? a.days + ' days' : a.count + ' commands'}` : 'off' }),
-  'settings:setAvail': a => ({ action: 'settings.keepAlive', detail: `${onOff(a.on)} · every ${a.intervalSec}s · notify ${[a.notifyApp && 'app', a.notifyOs && 'OS'].filter(Boolean).join('+') || 'none'}${a.followEnv ? ' · selected environment only' : ''}` }),
+  'settings:setAvail': a => ({ action: 'settings.keepAlive', detail: `${onOff(a.on)} · every ${a.intervalSec}s · notify ${[a.notifyApp && 'app', a.notifyOs && 'OS'].filter(Boolean).join('+') || 'none'}${a.followEnv ? ' · selected environment only' : ''} · awake after lock ${awakeMinutes(a.awakeMin) || 'off'}${awakeMinutes(a.awakeMin) ? ' min' : ''}` }),
   'account:signIn': () => ({ action: 'account.signIn' }),
   'account:backupNow': () => ({ action: 'account.backup' }),
   'account:restore': () => ({ action: 'account.restore' }),
@@ -1155,7 +1155,7 @@ const openConn = serverId => new Promise((resolve, reject) => {
   });
   conn.on('close', () => {
     const c = conns.get(connId);
-    if (c && conns.delete(connId)) { stopBg(connId); console.info(`SSH closed ${who}`); send('ssh:connClosed', connId, c.err); }
+    if (c && conns.delete(connId)) { stopBg(connId); console.info(`SSH closed ${who}`); send('ssh:connClosed', connId, c.err); if (!conns.size) stopAwake(); }
   });
   conn.connect(cfg);
 });
@@ -1683,6 +1683,27 @@ ipcMain.on('vc:tasksClose', () => { // the page's own toggle: no vc:tasksClosed 
   w?.close();
 });
 
+// ---------- stay awake after lock ----------
+// Locking the screen lets the Mac idle-sleep, and sleep drops the network and every SSH session.
+// On lock, with SSH sessions open, hold off idle sleep for Settings → Keep alive → "Stay awake after lock" minutes.
+// The display still turns off; closing the lid still sleeps. Unlock, the timer, or the last session closing ends it.
+let awakeId = null, awakeTimer = null;
+function stopAwake() {
+  clearTimeout(awakeTimer); awakeTimer = null;
+  if (awakeId === null) return;
+  if (powerSaveBlocker.isStarted(awakeId)) powerSaveBlocker.stop(awakeId);
+  awakeId = null;
+  console.info('Stay awake after lock: ended');
+}
+function onScreenLock() {
+  const min = availSettings().awakeMin;
+  if (!min || !conns.size) return;
+  if (awakeId === null) awakeId = powerSaveBlocker.start('prevent-app-suspension');
+  clearTimeout(awakeTimer);
+  awakeTimer = setTimeout(stopAwake, min * 60000);
+  console.info(`Stay awake after lock: ${min} min, ${conns.size} SSH session(s) open`);
+}
+
 // ---------- availability (background TCP probes, pushed to the window as 'avail:update') ----------
 // One TCP connect per button port: open = 'up', refused = 'down' (host answered, service off),
 // timeout/unreachable = 'unknown'. A server is 'up' if any port answered at all (open or refused).
@@ -1695,9 +1716,10 @@ const probePort = (host, port, ms = 2000) => new Promise(resolve => {
   sock.once('connect', () => done('up'));
   sock.once('error', e => done(e.code === 'ECONNREFUSED' ? 'down' : 'unknown'));
 });
+const awakeMinutes = v => (v === undefined || v === null || v === '' ? 60 : Math.min(1440, Math.max(0, Math.round(Number(v)) || 0)));
 const availSettings = () => {
   const a = readJson('settings.json', {}).avail || {};
-  return { on: a.on !== false, intervalSec: Math.max(10, Number(a.intervalSec) || 60), notifyApp: !!a.notifyApp, notifyOs: a.notifyOs !== false, followEnv: !!a.followEnv };
+  return { on: a.on !== false, intervalSec: Math.max(10, Number(a.intervalSec) || 60), notifyApp: !!a.notifyApp, notifyOs: a.notifyOs !== false, followEnv: !!a.followEnv, awakeMin: awakeMinutes(a.awakeMin) };
 };
 // Ports behind each Home button. Desktop of an SSH server with unknown OS: RDP or VNC, whichever answers.
 const DESK_PORTS = { windows: [3389], macos: [5900], linux: [5900], unix: [5900] };
@@ -1755,8 +1777,8 @@ ipcMain.handle('settings:setRdpClient', (_e, c) => {
   if (!BREW) throw new Error('FreeRDP needs Homebrew. Install it from brew.sh, or run: brew install freerdp');
   return startFreerdpInstall();
 });
-ipcMain.handle('settings:setAvail', (_e, { on, intervalSec, notifyApp, notifyOs, followEnv }) => {
-  writeJson('settings.json', { ...readJson('settings.json', {}), avail: { on: !!on, intervalSec: Math.max(10, Number(intervalSec) || 60), notifyApp: !!notifyApp, notifyOs: !!notifyOs, followEnv: !!followEnv } });
+ipcMain.handle('settings:setAvail', (_e, { on, intervalSec, notifyApp, notifyOs, followEnv, awakeMin }) => {
+  writeJson('settings.json', { ...readJson('settings.json', {}), avail: { on: !!on, intervalSec: Math.max(10, Number(intervalSec) || 60), notifyApp: !!notifyApp, notifyOs: !!notifyOs, followEnv: !!followEnv, awakeMin: awakeMinutes(awakeMin) } });
   scheduleAvail();
 });
 
@@ -2863,6 +2885,8 @@ ipcMain.handle('team:copyToPersonal', (_e, kind, id) => {
 ipcMain.handle('feedback:send', () => { throw new Error('Feedback is coming in the next version of EranTerm.'); });
 
 app.whenReady().then(async () => {
+  powerMonitor.on('lock-screen', onScreenLock);
+  powerMonitor.on('unlock-screen', stopAwake);
   const ls = logSettings();
   loadActions();
   setLogLimits(ls.logMaxMB, ls.logKeep);
