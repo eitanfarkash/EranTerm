@@ -18,7 +18,7 @@ const parallels = require('./parallels');
 const screens = require('./screens');
 const { findViewer, vncCommand } = require('./vncviewer');
 const shellhist = require('./shellhist');
-const { shq, buildRdp, remoteDir, AI_PROVIDERS, validModel, normModel, parseCliModels, buildAiRequest, parseAiResponse, buildModelsRequest, parseModels, hostKeyDecision, fmtSize, cleanParents, groupPath, groupsUnder, histPolicy, mergeVcHist } = require('./util');
+const { shq, buildRdp, remoteDir, permMode, untarCmd, permsNote, AI_PROVIDERS, validModel, normModel, parseCliModels, buildAiRequest, parseAiResponse, buildModelsRequest, parseModels, hostKeyDecision, fmtSize, cleanParents, groupPath, groupsUnder, histPolicy, mergeVcHist } = require('./util');
 const { runDeployment, toSteps } = require('./deploy');
 const cloud = require('./cloud');
 const vcenter = require('./vcenter');
@@ -259,8 +259,8 @@ const AUDIT = {
   'remote:open': id => ({ action: 'desktop.open', target: srvName(id) }),
   'sftp:mkdir': (c, dir) => ({ action: 'file.mkdir', target: connName(c), detail: dir }),
   'sftp:delete': (c, t) => ({ action: 'file.delete', target: connName(c), detail: typeof t === 'string' ? t : JSON.stringify(t) }),
-  'sftp:upload': (c, dir, locals, _x, resume) => ({ action: 'file.upload', target: connName(c),
-    detail: `${(locals || []).map(lp => { let n = null; try { n = localSize(lp); } catch {} return `${path.basename(lp)} (${fmtSize(n)})`; }).join(', ')} → ${dir}${resume ? ' (resumed)' : ''}` }),
+  'sftp:upload': (c, dir, locals, _x, resume, perms) => ({ action: 'file.upload', target: connName(c),
+    detail: `${(locals || []).map(lp => { let n = null; try { n = localSize(lp); } catch {} return `${path.basename(lp)} (${fmtSize(n)})`; }).join(', ')} → ${dir}${resume ? ' (resumed)' : ''}${permsNote(perms)}` }),
   'sftp:download': (c, remote, _d, _x, resumeTo) => ({ action: 'file.download', target: connName(c), detail: remote + (resumeTo ? ' (resumed)' : '') }),
   'ssh:kill': (c, pid, force) => ({ action: 'process.kill', target: connName(c), detail: `PID ${pid}${force ? ' (force)' : ''}` }),
   'maint:dropCaches': c => ({ action: 'maintenance.dropCaches', target: connName(c) }),
@@ -2133,10 +2133,9 @@ ipcMain.handle('sftp:revealLocal', (_e, f) => shell.showItemInFolder(ownDownload
 
 // Streams a local file or folder as tar.gz into remote `dir` (created if missing; "~/x" allowed).
 // Compressed here (not by tar) so `onBytes` can count the uncompressed bytes for progress.
-const tarUpload = (conn, local, dir, onBytes, ctl) => new Promise((resolve, reject) => {
+const tarUpload = (conn, local, dir, onBytes, ctl, perms) => new Promise((resolve, reject) => {
   if (!fs.existsSync(local)) return reject(new Error(`Local path not found: ${local}`));
-  const d = remoteDir(dir);
-  conn.exec(`mkdir -p ${d} && tar xzf - -C ${d}`, (err, stream) => {
+  conn.exec(untarCmd(dir, path.basename(local), perms), (err, stream) => {
     if (err) return reject(err);
     const t = spawn('tar', ['cf', '-', '-C', path.dirname(local), path.basename(local)],
       { env: { ...process.env, COPYFILE_DISABLE: '1' } }); // no macOS ._ files
@@ -2150,11 +2149,10 @@ const tarUpload = (conn, local, dir, onBytes, ctl) => new Promise((resolve, reje
   });
 });
 
-ipcMain.handle('sftp:upload', async (_e, connId, remoteDir, locals, xferId, resume) => {
+ipcMain.handle('sftp:upload', async (_e, connId, remoteDir, locals, xferId, resume, perms) => {
   if (!locals?.length) {
-    const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'openDirectory', 'multiSelections'] });
-    if (r.canceled) return 0;
-    locals = r.filePaths;
+    locals = await pickLocal();
+    if (!locals.length) return 0;
   }
   const ctl = xferCtl(xferId);
   let sftp = null;
@@ -2165,9 +2163,16 @@ ipcMain.handle('sftp:upload', async (_e, connId, remoteDir, locals, xferId, resu
     const prog = progress(xferId, locals.length === 1 ? path.basename(locals[0]) : `${locals.length} items`, total);
     for (const lp of locals) {
       if (ctl.cancelled) throw CANCELLED();
-      if (!fs.statSync(lp).isDirectory()) await putFile(sftp, lp, rpath.join(remoteDir, path.basename(lp)), prog, ctl, resume);
+      if (!fs.statSync(lp).isDirectory()) {
+        const dest = rpath.join(remoteDir, path.basename(lp));
+        await putFile(sftp, lp, dest, prog, ctl, resume);
+        // Upload permissions (file manager): without them SFTP creates a file as 0666 minus the server's umask, and an
+        // overwritten file keeps its old mode. Windows has no Unix modes. A refused chmod (someone else's file) only warns.
+        const mode = winHost ? null : perms?.keep ? fs.statSync(lp).mode & 0o7777 : permMode(perms);
+        if (mode !== null) await p(cb => sftp.chmod(dest, mode, cb)).catch(e => console.warn(`Upload: could not set permissions on ${dest}: ${e.message}`));
+      }
       else if (winHost) await sftpPutDir(sftp, lp, remoteDir, prog, ctl, resume); // no remote shell tricks on Windows: plain SFTP
-      else await tarUpload(getConn(connId).conn, lp, remoteDir, n => prog.add(n), ctl); // folders restart (tar can't resume)
+      else await tarUpload(getConn(connId).conn, lp, remoteDir, n => prog.add(n), ctl, perms); // folders restart (tar can't resume)
     }
     prog.end();
   } catch (e) {
@@ -2225,10 +2230,15 @@ ipcMain.handle('deploy:delete', async (_e, id) => {
   if (isTeamItem('deployment', id)) return teamDel('deployment', id);
   writeJson('deployments.json', deployments().filter(x => x.id !== id));
 });
-ipcMain.handle('deploy:pickFiles', async () => {
-  const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'openDirectory', 'multiSelections'] });
-  return r.canceled ? [] : r.filePaths;
-});
+// Local files to upload: the picker opens in the folder the last pick came from (settings.json lastPickDir).
+async function pickLocal() {
+  const last = readJson('settings.json', {}).lastPickDir;
+  const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'openDirectory', 'multiSelections'], ...(last && fs.existsSync(last) ? { defaultPath: last } : {}) });
+  if (r.canceled || !r.filePaths.length) return [];
+  writeJson('settings.json', { ...readJson('settings.json', {}), lastPickDir: path.dirname(r.filePaths[0]) });
+  return r.filePaths;
+}
+ipcMain.handle('deploy:pickFiles', pickLocal);
 
 // Run a command or multi-line script through `sh -s` (or its #! interpreter), streaming output.
 // The remote shell first prints its PID (exec keeps it) into `pids`, so Stop can kill the process tree:

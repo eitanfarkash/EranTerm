@@ -207,7 +207,8 @@
   <h2 id="files">File Manager</h2>
   <ul>
     <li>Browse folders, type a path and press <kbd>Enter</kbd>, or use <b>Home folder</b> and <b>Parent folder</b>.</li>
-    <li><b>Upload</b>: drag files or folders from your desktop into the window. <b>Download</b>: use the row action. Folders are transferred as <code>.tar.gz</code>.</li>
+    <li><b>Upload</b>: drag files or folders from your desktop into the window. <b>Download</b>: use the row action. Folders are transferred as <code>.tar.gz</code>. The Upload button's file picker opens in the folder you last picked from.</li>
+    <li><b>Upload permissions</b> (not for Windows servers): on an upload, a popup asks whether files keep the permissions they have on your computer (for example, a script stays executable), or get permissions you tick (Owner / Group / Others × Read / Write / Execute). Folders also get Execute wherever Read is ticked, so they can be opened. Tick <b>Remember my choice</b> to skip the popup next time; change it in <a href="#settings">Settings → General → Upload permissions</a>, where <b>Ask on every upload</b> brings the popup back. If the server refuses (a file owned by another user), the upload still completes.</li>
     <li>Transfers show their progress at the bottom of the window. Columns sort when you click their header.</li>
     <li>Open any folder in a side terminal or in the main terminal, copy a file's path, or <b>Add to Logs</b> to tail a file.</li>
   </ul>

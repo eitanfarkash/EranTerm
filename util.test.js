@@ -262,3 +262,18 @@ test('mergeVcHist: a task seen again replaces itself, newest first, kept by coun
   assert.deepStrictEqual(mergeVcHist(old, rows, { by: 'count', count: 2 }, now).map(r => [r.k, r.status]), [['c', undefined], ['b', 'Completed']]);
   assert.deepStrictEqual(mergeVcHist(old, rows, { by: 'days', days: 3 }, now).map(r => r.k), ['c', 'b']);
 });
+
+test('upload permissions: folder unpack command and Action Log note', () => {
+  const { untarCmd, dirMode, permMode, permsNote } = require('./util');
+  assert.equal(untarCmd('/opt/app', 'dist', null), "mkdir -p '/opt/app' && tar xzf - -C '/opt/app'");
+  assert.equal(untarCmd('~/x', 'dist', { keep: true }), `mkdir -p "$HOME"/'x' && tar xzpf - -C "$HOME"/'x'`);
+  assert.equal(untarCmd('/opt', "it's", { mode: '640' }),
+    "mkdir -p '/opt' && tar xzf - -C '/opt' && find '/opt'/'it'\\''s' -type d -exec chmod 750 {} + && find '/opt'/'it'\\''s' -type f -exec chmod 640 {} +");
+  assert.equal(dirMode(0o644).toString(8), '755');
+  assert.equal(dirMode(0o600).toString(8), '700');
+  assert.equal(permMode({ mode: '9; rm' }), null); // only 3 octal digits reach chmod
+  assert.equal(untarCmd('/opt', 'd', { mode: '7777' }), "mkdir -p '/opt' && tar xzf - -C '/opt'");
+  assert.equal(permsNote({ keep: true }), ' (permissions kept)');
+  assert.equal(permsNote({ mode: '755' }), ' (permissions 755)');
+  assert.equal(permsNote(null), '');
+});

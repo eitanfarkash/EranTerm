@@ -189,6 +189,23 @@ function buildRdp({ host, port, username, domain }) {
 }
 
 // Remote directory as a shell word: "~" / "~/x" expand to $HOME, everything else is quoted literally.
+// ---- upload permissions (file manager, non-Windows servers) ----
+// perms: null (server defaults), { keep: true } (the local permissions) or { mode: '644' } (these, as octal).
+const permMode = perms => (perms && /^[0-7]{3}$/.test(perms.mode) ? parseInt(perms.mode, 8) : null);
+// Folders get x wherever r is set, so a chosen 644 still lets you open them (755); like chmod's X.
+const dirMode = m => m | ((m & 0o444) >> 2);
+// Remote command that unpacks a folder upload (tar.gz on stdin) into dir, then applies perms to what it unpacked.
+function untarCmd(dir, name, perms) {
+  const d = remoteDir(dir);
+  const m = permMode(perms);
+  const base = `mkdir -p ${d} && tar ${perms?.keep ? 'xzpf' : 'xzf'} - -C ${d}`; // p: the local permissions, not the server's umask
+  if (m === null) return base;
+  const t = `${d}/${shq(name)}`, o = n => n.toString(8).padStart(3, '0');
+  return `${base} && find ${t} -type d -exec chmod ${o(dirMode(m))} {} + && find ${t} -type f -exec chmod ${o(m)} {} +`;
+}
+// Action Log wording.
+const permsNote = perms => (perms?.keep ? ' (permissions kept)' : permMode(perms) !== null ? ` (permissions ${perms.mode})` : '');
+
 function remoteDir(d) {
   d = String(d ?? '').trim() || '~';
   if (d === '~') return '"$HOME"';
@@ -386,7 +403,7 @@ function menuOrder(items) {
   return sorted.flatMap((it, i) => (i && rank(it)[0] !== rank(sorted[i - 1])[0] ? [{ sep: true }, it] : [it]));
 }
 
-if (typeof module !== 'undefined') module.exports = { menuOrder,
+if (typeof module !== 'undefined') module.exports = { permMode, dirMode, untarCmd, permsNote, menuOrder,
   arrange, moveId,
   cleanParents, groupPath, groupsUnder, groupTree,
   histPolicy, pruneHist, mergeVcHist, histRows, histView, histCsv,

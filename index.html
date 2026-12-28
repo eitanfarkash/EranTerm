@@ -980,6 +980,10 @@
       <label><span class="lt">File Manager opens on <span class="qhelp" tabindex="-1" data-tip="How folders and files open in the File Manager.">i</span></span>
         <select name="fmClick"><option value="single">Single click</option><option value="double">Double click</option></select>
       </label>
+      <label><span class="lt">Upload permissions <span class="qhelp" tabindex="-1" data-tip="Permissions that files and folders uploaded in the File Manager get on the server. Ask: a popup on every upload, until you tick Remember there. Not for Windows servers.">i</span></span>
+        <select name="upPerms"><option value="ask">Ask on every upload</option><option value="keep">Keep the local permissions</option><option value="set">Set these permissions</option></select>
+      </label>
+      <div id="upPermPick" hidden></div>
       <label class="row"><input name="restoreTabs" type="checkbox"> Restore tabs <span class="qhelp" tabindex="-1" data-tip="Re-open your server tabs when the app starts.">i</span></label>
       </section>
       <section class="spane" data-pane="menu" hidden>

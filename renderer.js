@@ -456,6 +456,40 @@ $('#groupTab').onclick = async () => {
 const tabIds = () => [...$('#tabs').querySelectorAll('.tab[data-sid]')].map(t => t.dataset.sid);
 const saveTabs = () => { try { localStorage.setItem('openTabs', JSON.stringify(tabIds())); } catch { /* not remembered */ } };
 // File Manager: open folders / download files with one click (default) or a double click. Settings → General.
+// Upload permissions (file manager, non-Windows servers): { how: 'ask' | 'keep' | 'set', mode: '644' }.
+// 'ask' shows a popup on upload; its "Remember" tick saves the answer here. Settings → General changes it.
+const uploadPerms = () => { try { const v = JSON.parse(localStorage.getItem('uploadPerms')); if (['ask', 'keep', 'set'].includes(v?.how)) return { how: v.how, mode: /^[0-7]{3}$/.test(v.mode) ? v.mode : '644' }; } catch { /* default */ } return { how: 'ask', mode: '644' }; };
+const setUploadPerms = v => { try { localStorage.setItem('uploadPerms', JSON.stringify(v)); } catch { /* not remembered */ } };
+// Owner / Group / Others × Read / Write / Execute ticks with the octal beside them. .value() → '644'.
+function permPicker(mode = '644') {
+  const bits = parseInt(mode, 8), who = ['Owner', 'Group', 'Others'], what = [['Read', 4], ['Write', 2], ['Execute', 1]];
+  const boxes = who.map((_, i) => what.map(([, b]) => el('input', { type: 'checkbox', checked: !!(bits & (b << (3 * (2 - i)))) })));
+  const value = () => boxes.map(row => row.reduce((n, cb, j) => n + (cb.checked ? what[j][1] : 0), 0)).join('');
+  const oct = el('code', { className: 'permoct', textContent: value() });
+  const box = el('div', { className: 'permgrid' }, el('span'), ...what.map(([w]) => el('small', { className: 'muted', textContent: w })),
+    ...who.flatMap((w, i) => [el('span', { textContent: w }), ...boxes[i]]), el('span', { className: 'muted', textContent: 'Octal' }), oct);
+  box.addEventListener('change', () => { oct.textContent = value(); });
+  return Object.assign(box, { value });
+}
+// Before an upload to a non-Windows server: { keep } / { mode } for main, or undefined when the popup is cancelled.
+async function askUploadPerms() {
+  const pref = uploadPerms();
+  if (pref.how !== 'ask') return pref.how === 'keep' ? { keep: true } : { mode: pref.mode };
+  const keep = el('input', { type: 'radio', name: 'upPerm', checked: true }), set = el('input', { type: 'radio', name: 'upPerm' });
+  const picker = permPicker(pref.mode), remember = el('input', { type: 'checkbox' });
+  const paint = () => picker.classList.toggle('off', !set.checked);
+  keep.onchange = set.onchange = paint; paint();
+  picker.addEventListener('change', () => { set.checked = true; paint(); });
+  if (!await ask({ title: 'Permissions on the server', ok: 'Upload', body: [
+    el('label', { className: 'row' }, keep, 'Keep the permissions the files have on this computer'),
+    el('label', { className: 'row' }, set, 'Set these permissions'), picker,
+    el('p', { className: 'hint', textContent: 'Folders also get Execute wherever Read is ticked, so they can be opened.' }),
+    el('label', { className: 'row' }, remember, 'Remember my choice for next uploads (change it in Settings → General)'),
+  ] })) return undefined;
+  const r = keep.checked ? { how: 'keep', mode: pref.mode } : { how: 'set', mode: picker.value() };
+  if (remember.checked) setUploadPerms(r);
+  return r.how === 'keep' ? { keep: true } : { mode: r.mode };
+}
 const fmSingleClick = () => { try { return localStorage.getItem('fmClick') !== 'double'; } catch { return true; } };
 const restoreTabsOn = () => { try { return localStorage.getItem('restoreTabs') === 'on'; } catch { return false; } };
 
@@ -2270,6 +2304,8 @@ async function openSettings(focusKey = false) {
   f.elements.vcHistOn.checked = vh.on; f.elements.vcHistBy.value = vh.by; f.elements.vcHistCount.value = vh.count; f.elements.vcHistDays.value = vh.days;
   paintVcHist();
   f.elements.fmClick.value = fmSingleClick() ? 'single' : 'double';
+  { const up = uploadPerms(), pk = permPicker(up.mode); f.elements.upPerms.value = up.how; $('#upPermPick').replaceChildren(pk); $('#upPermPick').hidden = up.how !== 'set';
+    f.elements.upPerms.onchange = () => { $('#upPermPick').hidden = f.elements.upPerms.value !== 'set'; }; }
   f.elements.rdpClient.value = aiSettings.rdp.client;
   $('#rdpHint').textContent = aiSettings.rdp.installing ? 'FreeRDP is installing in the background…'
     : aiSettings.rdp.installed ? 'FreeRDP is installed (Homebrew).'
@@ -2731,7 +2767,7 @@ $('#settingsForm').addEventListener('submit', async e => {
       if (r.installing) toast('Installing FreeRDP in the background. You will get a notification when it is ready.');
     }
     if (f.notify.checked && Notification.permission === 'default') Notification.requestPermission();
-    try { localStorage.setItem('aiOn', f.aiOn.checked ? 'on' : 'off'); paintAi(); localStorage.setItem('theme', f.theme.value); localStorage.setItem('notify', f.notify.checked ? 'on' : 'off'); localStorage.setItem('defaultPanel', f.defaultPanel.value); localStorage.setItem('invView', f.invView.value); localStorage.setItem('invStart', f.invStart.value); localStorage.setItem('invRefresh', f.invRefresh.value); localStorage.setItem('restoreTabs', f.restoreTabs.checked ? 'on' : 'off'); localStorage.setItem('fmClick', f.fmClick.value); localStorage.setItem('localHist', JSON.stringify(histPolicy({ by: f.lhBy.value, count: f.lhCount.value, days: f.lhDays.value }))); localHist(); localStorage.setItem('navMode', f.navMode.value); localStorage.setItem('navBg', f.navBg.checked ? 'on' : 'off'); renderNav();
+    try { localStorage.setItem('aiOn', f.aiOn.checked ? 'on' : 'off'); paintAi(); localStorage.setItem('theme', f.theme.value); localStorage.setItem('notify', f.notify.checked ? 'on' : 'off'); localStorage.setItem('defaultPanel', f.defaultPanel.value); localStorage.setItem('invView', f.invView.value); localStorage.setItem('invStart', f.invStart.value); localStorage.setItem('invRefresh', f.invRefresh.value); localStorage.setItem('restoreTabs', f.restoreTabs.checked ? 'on' : 'off'); localStorage.setItem('fmClick', f.fmClick.value); setUploadPerms({ how: f.upPerms.value, mode: $('#upPermPick .permgrid')?.value() || uploadPerms().mode }); localStorage.setItem('localHist', JSON.stringify(histPolicy({ by: f.lhBy.value, count: f.lhCount.value, days: f.lhDays.value }))); localHist(); localStorage.setItem('navMode', f.navMode.value); localStorage.setItem('navBg', f.navBg.checked ? 'on' : 'off'); renderNav();
       localStorage.setItem('menuHidden', JSON.stringify(MENU_ITEMS.filter(id => !f['menu_' + id].checked)));
       localStorage.setItem('menuStart', f.menuStart.value); localStorage.setItem('menuAuto', f.menuAuto.checked ? 'on' : 'off'); localStorage.setItem('menuAutoSec', f.menuAutoSec.value);
       applyMenu(); if (MENU_ITEMS.some(id => !f['menu_' + id].checked && $('#' + id).classList.contains('active'))) setMode('all');
@@ -4372,7 +4408,9 @@ async function openServer(s, { place = true } = {}) { // place: false = keep the
     if (!locals?.length) locals = await api.deploy.pickFiles(); // chosen here (not in main) so Resume can reuse the same files
     if (!locals.length) return;
     const dir = fm.path; // a resume goes to the same folder even if you browse elsewhere meanwhile
-    const n = await transfer('up', { resumable: true, run: (id, resume) => api.sftp.upload(v.connId, dir, locals, id, resume) })(false);
+    const perms = s.os === 'windows' ? null : await askUploadPerms(); // fixed here, so Resume uploads the same way
+    if (perms === undefined) return;
+    const n = await transfer('up', { resumable: true, run: (id, resume) => api.sftp.upload(v.connId, dir, locals, id, resume, perms) })(false);
     if (n) toast(`Uploaded ${n} item${n === 1 ? '' : 's'} to ${dir}`);
     loadDir(fm.path);
   }
