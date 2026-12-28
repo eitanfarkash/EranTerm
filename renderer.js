@@ -457,11 +457,11 @@ $('#groupTab').onclick = async () => {
 const tabIds = () => [...$('#tabs').querySelectorAll('.tab[data-sid]')].map(t => t.dataset.sid);
 const saveTabs = () => { try { localStorage.setItem('openTabs', JSON.stringify(tabIds())); } catch { /* not remembered */ } };
 // File Manager: open folders / download files with one click (default) or a double click. Settings → General.
-// Upload permissions (file manager, non-Windows servers): { how: 'ask' | 'keep' | 'set', mode: '644' }.
-// 'ask' shows a popup on upload; its "Remember" tick saves the answer here. Settings → General changes it.
-// On a Windows computer 'keep' isn't offered: files there have no Unix permissions to keep.
-const uploadPerms = () => { try { const v = JSON.parse(localStorage.getItem('uploadPerms')); if ((IS_WIN ? ['ask', 'set'] : ['ask', 'keep', 'set']).includes(v?.how)) return { how: v.how, mode: /^[0-7]{3}$/.test(v.mode) ? v.mode : '644' }; } catch { /* default */ } return { how: 'ask', mode: '644' }; };
-const setUploadPerms = v => { try { localStorage.setItem('uploadPerms', JSON.stringify(v)); } catch { /* not remembered */ } };
+// Upload permissions (file manager, non-Windows servers): 'ask' shows a popup on upload, 'keep' keeps each file's own
+// permissions. Only 'keep' can be remembered: one fixed mode doesn't suit every kind of file (scripts, keys, texts).
+// On a Windows computer it is always 'ask': files there have no Unix permissions to keep.
+const uploadPerms = () => { try { return !IS_WIN && localStorage.getItem('uploadPerms') === 'keep' ? 'keep' : 'ask'; } catch { return 'ask'; } };
+const setUploadPerms = v => { try { localStorage.setItem('uploadPerms', v); } catch { /* not remembered */ } };
 // Owner / Group / Others × Read / Write / Execute ticks with the octal beside them. .value() → '644'.
 function permPicker(mode = '644') {
   const bits = parseInt(mode, 8), who = ['Owner', 'Group', 'Others'], what = [['Read', 4], ['Write', 2], ['Execute', 1]];
@@ -475,22 +475,27 @@ function permPicker(mode = '644') {
 }
 // Before an upload to a non-Windows server: { keep } / { mode } for main, or undefined when the popup is cancelled.
 async function askUploadPerms() {
-  const pref = uploadPerms();
-  if (pref.how !== 'ask') return pref.how === 'keep' ? { keep: true } : { mode: pref.mode };
+  if (uploadPerms() === 'keep') return { keep: true };
   const keep = el('input', { type: 'radio', name: 'upPerm', checked: !IS_WIN }), set = el('input', { type: 'radio', name: 'upPerm', checked: IS_WIN });
-  const picker = permPicker(pref.mode), remember = el('input', { type: 'checkbox' });
-  const paint = () => picker.classList.toggle('off', !set.checked);
+  const picker = permPicker(), remember = el('input', { type: 'checkbox' });
+  const rememberRow = el('label', { className: 'row' }, remember, 'Remember my choice for next uploads (change it in Settings → General)');
+  const paint = () => {
+    picker.classList.toggle('off', !set.checked);
+    remember.disabled = set.checked; if (set.checked) remember.checked = false; // chosen permissions are for this upload only
+    rememberRow.classList.toggle('off', set.checked);
+    rememberRow.title = set.checked ? 'Chosen permissions apply to this upload only, because other files may need different ones.' : '';
+  };
   keep.onchange = set.onchange = paint; paint();
   picker.addEventListener('change', () => { set.checked = true; paint(); });
   if (!await ask({ title: 'Permissions on the server', ok: 'Upload', body: [
     ...(IS_WIN ? [] : [el('label', { className: 'row' }, keep, 'Keep the permissions the files have on this computer'),
-      el('label', { className: 'row' }, set, 'Set these permissions')]), picker,
+      el('label', { className: 'row' }, set, 'Set these permissions, for this upload only')]), picker,
     el('p', { className: 'hint', textContent: 'Folders also get Execute wherever Read is ticked, so they can be opened.' }),
-    el('label', { className: 'row' }, remember, 'Remember my choice for next uploads (change it in Settings → General)'),
+    ...(IS_WIN ? [] : [rememberRow]),
   ] })) return undefined;
-  const r = keep.checked ? { how: 'keep', mode: pref.mode } : { how: 'set', mode: picker.value() };
-  if (remember.checked) setUploadPerms(r);
-  return r.how === 'keep' ? { keep: true } : { mode: r.mode };
+  if (set.checked) return { mode: picker.value() };
+  if (remember.checked) setUploadPerms('keep');
+  return { keep: true };
 }
 const fmSingleClick = () => { try { return localStorage.getItem('fmClick') !== 'double'; } catch { return true; } };
 const restoreTabsOn = () => { try { return localStorage.getItem('restoreTabs') === 'on'; } catch { return false; } };
@@ -2306,8 +2311,7 @@ async function openSettings(focusKey = false) {
   f.elements.vcHistOn.checked = vh.on; f.elements.vcHistBy.value = vh.by; f.elements.vcHistCount.value = vh.count; f.elements.vcHistDays.value = vh.days;
   paintVcHist();
   f.elements.fmClick.value = fmSingleClick() ? 'single' : 'double';
-  { const up = uploadPerms(), pk = permPicker(up.mode); if (IS_WIN) f.elements.upPerms.querySelector('[value=keep]')?.remove(); f.elements.upPerms.value = up.how; $('#upPermPick').replaceChildren(pk); $('#upPermPick').hidden = up.how !== 'set';
-    f.elements.upPerms.onchange = () => { $('#upPermPick').hidden = f.elements.upPerms.value !== 'set'; }; }
+  f.elements.upPerms.value = uploadPerms(); $('#upPermsRow').hidden = IS_WIN;
   f.elements.rdpClient.value = aiSettings.rdp.client;
   $('#rdpHint').textContent = aiSettings.rdp.installing ? 'FreeRDP is installing in the background…'
     : aiSettings.rdp.installed ? 'FreeRDP is installed (Homebrew).'
@@ -2769,7 +2773,7 @@ $('#settingsForm').addEventListener('submit', async e => {
       if (r.installing) toast('Installing FreeRDP in the background. You will get a notification when it is ready.');
     }
     if (f.notify.checked && Notification.permission === 'default') Notification.requestPermission();
-    try { localStorage.setItem('aiOn', f.aiOn.checked ? 'on' : 'off'); paintAi(); localStorage.setItem('theme', f.theme.value); localStorage.setItem('notify', f.notify.checked ? 'on' : 'off'); localStorage.setItem('defaultPanel', f.defaultPanel.value); localStorage.setItem('invView', f.invView.value); localStorage.setItem('invStart', f.invStart.value); localStorage.setItem('invRefresh', f.invRefresh.value); localStorage.setItem('restoreTabs', f.restoreTabs.checked ? 'on' : 'off'); localStorage.setItem('fmClick', f.fmClick.value); setUploadPerms({ how: f.upPerms.value, mode: $('#upPermPick .permgrid')?.value() || uploadPerms().mode }); localStorage.setItem('localHist', JSON.stringify(histPolicy({ by: f.lhBy.value, count: f.lhCount.value, days: f.lhDays.value }))); localHist(); localStorage.setItem('navMode', f.navMode.value); localStorage.setItem('navBg', f.navBg.checked ? 'on' : 'off'); renderNav();
+    try { localStorage.setItem('aiOn', f.aiOn.checked ? 'on' : 'off'); paintAi(); localStorage.setItem('theme', f.theme.value); localStorage.setItem('notify', f.notify.checked ? 'on' : 'off'); localStorage.setItem('defaultPanel', f.defaultPanel.value); localStorage.setItem('invView', f.invView.value); localStorage.setItem('invStart', f.invStart.value); localStorage.setItem('invRefresh', f.invRefresh.value); localStorage.setItem('restoreTabs', f.restoreTabs.checked ? 'on' : 'off'); localStorage.setItem('fmClick', f.fmClick.value); setUploadPerms(f.upPerms.value); localStorage.setItem('localHist', JSON.stringify(histPolicy({ by: f.lhBy.value, count: f.lhCount.value, days: f.lhDays.value }))); localHist(); localStorage.setItem('navMode', f.navMode.value); localStorage.setItem('navBg', f.navBg.checked ? 'on' : 'off'); renderNav();
       localStorage.setItem('menuHidden', JSON.stringify(MENU_ITEMS.filter(id => !f['menu_' + id].checked)));
       localStorage.setItem('menuStart', f.menuStart.value); localStorage.setItem('menuAuto', f.menuAuto.checked ? 'on' : 'off'); localStorage.setItem('menuAutoSec', f.menuAutoSec.value);
       applyMenu(); if (MENU_ITEMS.some(id => !f['menu_' + id].checked && $('#' + id).classList.contains('active'))) setMode('all');

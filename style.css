@@ -2216,4 +2216,4 @@ dialog.apps-pick label.bcitem b { font-weight: 500; }
 .permgrid input { width: auto; margin: 0; }
 .permgrid.off { opacity: .45; }
 .permgrid .permoct { grid-column: 2 / -1; }
-#upPermPick .permgrid { margin-left: 0; }
+label.row.off { opacity: .45; }
