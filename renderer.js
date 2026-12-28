@@ -166,6 +166,7 @@ api.hist.onRequest((sid, op) => views.get(sid)?.histOp?.(op)); // History page a
 // ================= keyboard shortcuts (Settings → Keyboard) =================
 // Combos are strings like "Ctrl+Shift+Tab"; "#" in goTab stands for any digit 1-9. Overrides live in localStorage.
 const IS_MAC = /Mac/i.test(navigator.platform);
+const IS_WIN = /Win/i.test(navigator.platform);
 const SHORTCUTS = [
   { id: 'find', label: 'Search in the terminal', def: IS_MAC ? 'Cmd+F' : 'Ctrl+F' },
   { id: 'nextTab', label: 'Next tab', note: 'Terminal sessions when a terminal has focus, otherwise the server tabs', def: 'Ctrl+Tab' },
@@ -458,7 +459,8 @@ const saveTabs = () => { try { localStorage.setItem('openTabs', JSON.stringify(t
 // File Manager: open folders / download files with one click (default) or a double click. Settings → General.
 // Upload permissions (file manager, non-Windows servers): { how: 'ask' | 'keep' | 'set', mode: '644' }.
 // 'ask' shows a popup on upload; its "Remember" tick saves the answer here. Settings → General changes it.
-const uploadPerms = () => { try { const v = JSON.parse(localStorage.getItem('uploadPerms')); if (['ask', 'keep', 'set'].includes(v?.how)) return { how: v.how, mode: /^[0-7]{3}$/.test(v.mode) ? v.mode : '644' }; } catch { /* default */ } return { how: 'ask', mode: '644' }; };
+// On a Windows computer 'keep' isn't offered: files there have no Unix permissions to keep.
+const uploadPerms = () => { try { const v = JSON.parse(localStorage.getItem('uploadPerms')); if ((IS_WIN ? ['ask', 'set'] : ['ask', 'keep', 'set']).includes(v?.how)) return { how: v.how, mode: /^[0-7]{3}$/.test(v.mode) ? v.mode : '644' }; } catch { /* default */ } return { how: 'ask', mode: '644' }; };
 const setUploadPerms = v => { try { localStorage.setItem('uploadPerms', JSON.stringify(v)); } catch { /* not remembered */ } };
 // Owner / Group / Others × Read / Write / Execute ticks with the octal beside them. .value() → '644'.
 function permPicker(mode = '644') {
@@ -475,14 +477,14 @@ function permPicker(mode = '644') {
 async function askUploadPerms() {
   const pref = uploadPerms();
   if (pref.how !== 'ask') return pref.how === 'keep' ? { keep: true } : { mode: pref.mode };
-  const keep = el('input', { type: 'radio', name: 'upPerm', checked: true }), set = el('input', { type: 'radio', name: 'upPerm' });
+  const keep = el('input', { type: 'radio', name: 'upPerm', checked: !IS_WIN }), set = el('input', { type: 'radio', name: 'upPerm', checked: IS_WIN });
   const picker = permPicker(pref.mode), remember = el('input', { type: 'checkbox' });
   const paint = () => picker.classList.toggle('off', !set.checked);
   keep.onchange = set.onchange = paint; paint();
   picker.addEventListener('change', () => { set.checked = true; paint(); });
   if (!await ask({ title: 'Permissions on the server', ok: 'Upload', body: [
-    el('label', { className: 'row' }, keep, 'Keep the permissions the files have on this computer'),
-    el('label', { className: 'row' }, set, 'Set these permissions'), picker,
+    ...(IS_WIN ? [] : [el('label', { className: 'row' }, keep, 'Keep the permissions the files have on this computer'),
+      el('label', { className: 'row' }, set, 'Set these permissions')]), picker,
     el('p', { className: 'hint', textContent: 'Folders also get Execute wherever Read is ticked, so they can be opened.' }),
     el('label', { className: 'row' }, remember, 'Remember my choice for next uploads (change it in Settings → General)'),
   ] })) return undefined;
@@ -2304,7 +2306,7 @@ async function openSettings(focusKey = false) {
   f.elements.vcHistOn.checked = vh.on; f.elements.vcHistBy.value = vh.by; f.elements.vcHistCount.value = vh.count; f.elements.vcHistDays.value = vh.days;
   paintVcHist();
   f.elements.fmClick.value = fmSingleClick() ? 'single' : 'double';
-  { const up = uploadPerms(), pk = permPicker(up.mode); f.elements.upPerms.value = up.how; $('#upPermPick').replaceChildren(pk); $('#upPermPick').hidden = up.how !== 'set';
+  { const up = uploadPerms(), pk = permPicker(up.mode); if (IS_WIN) f.elements.upPerms.querySelector('[value=keep]')?.remove(); f.elements.upPerms.value = up.how; $('#upPermPick').replaceChildren(pk); $('#upPermPick').hidden = up.how !== 'set';
     f.elements.upPerms.onchange = () => { $('#upPermPick').hidden = f.elements.upPerms.value !== 'set'; }; }
   f.elements.rdpClient.value = aiSettings.rdp.client;
   $('#rdpHint').textContent = aiSettings.rdp.installing ? 'FreeRDP is installing in the background…'
@@ -4410,8 +4412,12 @@ async function openServer(s, { place = true } = {}) { // place: false = keep the
     const dir = fm.path; // a resume goes to the same folder even if you browse elsewhere meanwhile
     const perms = s.os === 'windows' ? null : await askUploadPerms(); // fixed here, so Resume uploads the same way
     if (perms === undefined) return;
-    const n = await transfer('up', { resumable: true, run: (id, resume) => api.sftp.upload(v.connId, dir, locals, id, resume, perms) })(false);
-    if (n) toast(`Uploaded ${n} item${n === 1 ? '' : 's'} to ${dir}`);
+    const r = await transfer('up', { resumable: true, run: (id, resume) => api.sftp.upload(v.connId, dir, locals, id, resume, perms) })(false);
+    if (r) {
+      const done = `Uploaded ${r.count} item${r.count === 1 ? '' : 's'} to ${dir}`, bad = r.permsFailed;
+      if (bad.length) toast(`${done}, but the server refused to set permissions on: ${bad.slice(0, 3).join(', ')}${bad.length > 3 ? ` and ${bad.length - 3} more` : ''}`, true);
+      else toast(done);
+    }
     loadDir(fm.path);
   }
 

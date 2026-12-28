@@ -18,7 +18,7 @@ const parallels = require('./parallels');
 const screens = require('./screens');
 const { findViewer, vncCommand } = require('./vncviewer');
 const shellhist = require('./shellhist');
-const { shq, buildRdp, remoteDir, permMode, untarCmd, permsNote, AI_PROVIDERS, validModel, normModel, parseCliModels, buildAiRequest, parseAiResponse, buildModelsRequest, parseModels, hostKeyDecision, fmtSize, cleanParents, groupPath, groupsUnder, histPolicy, mergeVcHist } = require('./util');
+const { shq, buildRdp, remoteDir, permMode, dirMode, usablePerms, untarCmd, uploadEntries, chmodCmd, permsNote, AI_PROVIDERS, validModel, normModel, parseCliModels, buildAiRequest, parseAiResponse, buildModelsRequest, parseModels, hostKeyDecision, fmtSize, cleanParents, groupPath, groupsUnder, histPolicy, mergeVcHist } = require('./util');
 const { runDeployment, toSteps } = require('./deploy');
 const cloud = require('./cloud');
 const vcenter = require('./vcenter');
@@ -260,7 +260,7 @@ const AUDIT = {
   'sftp:mkdir': (c, dir) => ({ action: 'file.mkdir', target: connName(c), detail: dir }),
   'sftp:delete': (c, t) => ({ action: 'file.delete', target: connName(c), detail: typeof t === 'string' ? t : JSON.stringify(t) }),
   'sftp:upload': (c, dir, locals, _x, resume, perms) => ({ action: 'file.upload', target: connName(c),
-    detail: `${(locals || []).map(lp => { let n = null; try { n = localSize(lp); } catch {} return `${path.basename(lp)} (${fmtSize(n)})`; }).join(', ')} → ${dir}${resume ? ' (resumed)' : ''}${permsNote(perms)}` }),
+    detail: `${(locals || []).map(lp => { let n = null; try { n = localSize(lp); } catch {} return `${path.basename(lp)} (${fmtSize(n)})`; }).join(', ')} → ${dir}${resume ? ' (resumed)' : ''}${permsNote(usablePerms(perms, process.platform))}` }),
   'sftp:download': (c, remote, _d, _x, resumeTo) => ({ action: 'file.download', target: connName(c), detail: remote + (resumeTo ? ' (resumed)' : '') }),
   'ssh:kill': (c, pid, force) => ({ action: 'process.kill', target: connName(c), detail: `PID ${pid}${force ? ' (force)' : ''}` }),
   'maint:dropCaches': c => ({ action: 'maintenance.dropCaches', target: connName(c) }),
@@ -277,6 +277,7 @@ ipcMain.handle = (ch, fn) => handle(ch, async (e, ...args) => {
   const timing = () => ({ at: new Date(t0).toISOString(), ms: Date.now() - t0 });
   try {
     const r = await fn(e, ...args);
+    if (rec && r?.permsFailed?.length) rec.detail += ` · permissions not set on: ${r.permsFailed.join(', ')}`;
     if (rec && !((ch.endsWith(':import') || ch === 'sftp:download') && !r)) audit({ ...rec, ...timing() }); // dialog cancelled: nothing happened
     return r;
   } catch (err) {
@@ -2135,7 +2136,7 @@ ipcMain.handle('sftp:revealLocal', (_e, f) => shell.showItemInFolder(ownDownload
 // Compressed here (not by tar) so `onBytes` can count the uncompressed bytes for progress.
 const tarUpload = (conn, local, dir, onBytes, ctl, perms) => new Promise((resolve, reject) => {
   if (!fs.existsSync(local)) return reject(new Error(`Local path not found: ${local}`));
-  conn.exec(untarCmd(dir, path.basename(local), perms), (err, stream) => {
+  conn.exec(untarCmd(dir, perms), (err, stream) => {
     if (err) return reject(err);
     const t = spawn('tar', ['cf', '-', '-C', path.dirname(local), path.basename(local)],
       { env: { ...process.env, COPYFILE_DISABLE: '1' } }); // no macOS ._ files
@@ -2145,11 +2146,26 @@ const tarUpload = (conn, local, dir, onBytes, ctl, perms) => new Promise((resolv
     if (ctl?.cancelled) return stop();
     if (onBytes) t.stdout.on('data', c => onBytes(c.length));
     t.stdout.pipe(zlib.createGzip()).pipe(stream);
+    stream.resume(); stream.stderr.resume(); // ssh2 emits 'close' only once the output was read
     stream.on('close', code => (code ? reject(new Error(`remote tar exit ${code}`)) : resolve()));
   });
 });
 
+// Sets mode on paths relative to dir; false when the server refused some of them (e.g. another user's files).
+const chmodPaths = (conn, dir, mode, paths) => new Promise(resolve => {
+  if (!paths.length) return resolve(true);
+  conn.exec(chmodCmd(dir, mode), (err, stream) => {
+    if (err) return resolve(false);
+    stream.on('error', () => resolve(false)).on('close', code => resolve(code === 0));
+    stream.resume(); stream.stderr.resume();
+    stream.end(paths.join('\0') + '\0');
+  });
+});
+
+// Returns { count, permsFailed: names whose permissions the server refused }, or 0 when the file dialog was cancelled.
 ipcMain.handle('sftp:upload', async (_e, connId, remoteDir, locals, xferId, resume, perms) => {
+  perms = usablePerms(perms, process.platform);
+  const permsFailed = [];
   if (!locals?.length) {
     locals = await pickLocal();
     if (!locals.length) return 0;
@@ -2167,12 +2183,21 @@ ipcMain.handle('sftp:upload', async (_e, connId, remoteDir, locals, xferId, resu
         const dest = rpath.join(remoteDir, path.basename(lp));
         await putFile(sftp, lp, dest, prog, ctl, resume);
         // Upload permissions (file manager): without them SFTP creates a file as 0666 minus the server's umask, and an
-        // overwritten file keeps its old mode. Windows has no Unix modes. A refused chmod (someone else's file) only warns.
+        // overwritten file keeps its old mode. Windows has no Unix modes. A refused chmod (someone else's file) doesn't fail the upload; the UI warns.
         const mode = winHost ? null : perms?.keep ? fs.statSync(lp).mode & 0o7777 : permMode(perms);
-        if (mode !== null) await p(cb => sftp.chmod(dest, mode, cb)).catch(e => console.warn(`Upload: could not set permissions on ${dest}: ${e.message}`));
+        if (mode !== null) await p(cb => sftp.chmod(dest, mode, cb)).catch(e => { permsFailed.push(path.basename(lp)); console.warn(`Upload: could not set permissions on ${dest}: ${e.message}`); });
       }
       else if (winHost) await sftpPutDir(sftp, lp, remoteDir, prog, ctl, resume); // no remote shell tricks on Windows: plain SFTP
-      else await tarUpload(getConn(connId).conn, lp, remoteDir, n => prog.add(n), ctl, perms); // folders restart (tar can't resume)
+      else {
+        const { conn } = getConn(connId), mode = permMode(perms);
+        const entries = mode === null ? null : uploadEntries(lp);
+        await tarUpload(conn, lp, remoteDir, n => prog.add(n), ctl, perms); // folders restart (tar can't resume)
+        if (entries) {
+          const filesOk = await chmodPaths(conn, remoteDir, mode, entries.files);
+          const dirsOk = await chmodPaths(conn, remoteDir, dirMode(mode), entries.dirs);
+          if (!filesOk || !dirsOk) { permsFailed.push(path.basename(lp)); console.warn(`Upload: could not set all permissions in ${rpath.join(remoteDir, path.basename(lp))}`); }
+        }
+      }
     }
     prog.end();
   } catch (e) {
@@ -2184,7 +2209,7 @@ ipcMain.handle('sftp:upload', async (_e, connId, remoteDir, locals, xferId, resu
     }
     throw e;
   } finally { xfers.delete(xferId); }
-  return locals.length;
+  return { count: locals.length, permsFailed };
 });
 
 // Folder upload file by file over SFTP (used for Windows, where `mkdir -p && tar xzf` isn't available).
