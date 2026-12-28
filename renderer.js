@@ -4372,7 +4372,8 @@ async function openServer(s, { place = true } = {}) { // place: false = keep the
     if (!locals?.length) locals = await api.deploy.pickFiles(); // chosen here (not in main) so Resume can reuse the same files
     if (!locals.length) return;
     const dir = fm.path; // a resume goes to the same folder even if you browse elsewhere meanwhile
-    const n = await transfer('up', { resumable: true, run: (id, resume) => api.sftp.upload(v.connId, dir, locals, id, resume) })(false);
+    const keep = s.os !== 'windows' && q('.keepperms').checked; // fixed at start, so Resume uploads the same way
+    const n = await transfer('up', { resumable: true, run: (id, resume) => api.sftp.upload(v.connId, dir, locals, id, resume, keep) })(false);
     if (n) toast(`Uploaded ${n} item${n === 1 ? '' : 's'} to ${dir}`);
     loadDir(fm.path);
   }
@@ -4383,6 +4384,10 @@ async function openServer(s, { place = true } = {}) { // place: false = keep the
   q('.path').onkeydown = e => { if (e.key === 'Enter') loadDir(q('.path').value.trim()); };
   q('.fsearch').oninput = renderFiles;
   q('.showhidden').onchange = renderFiles;
+  // Keep permissions: one choice for every server, remembered; hidden for Windows (no Unix permissions there)
+  q('.keepperms').checked = localStorage.getItem('fmKeepPerms') === '1';
+  q('.keepperms').onchange = e => localStorage.setItem('fmKeepPerms', e.target.checked ? '1' : '0');
+  q('.keeppermsl').hidden = s.os === 'windows';
   q('.upload').onclick = () => upload();
   q('.sideterm').onclick = () => openSide(fm.path);
   q('.mkdir').onclick = async () => {

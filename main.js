@@ -259,8 +259,8 @@ const AUDIT = {
   'remote:open': id => ({ action: 'desktop.open', target: srvName(id) }),
   'sftp:mkdir': (c, dir) => ({ action: 'file.mkdir', target: connName(c), detail: dir }),
   'sftp:delete': (c, t) => ({ action: 'file.delete', target: connName(c), detail: typeof t === 'string' ? t : JSON.stringify(t) }),
-  'sftp:upload': (c, dir, locals, _x, resume) => ({ action: 'file.upload', target: connName(c),
-    detail: `${(locals || []).map(lp => { let n = null; try { n = localSize(lp); } catch {} return `${path.basename(lp)} (${fmtSize(n)})`; }).join(', ')} → ${dir}${resume ? ' (resumed)' : ''}` }),
+  'sftp:upload': (c, dir, locals, _x, resume, keepPerms) => ({ action: 'file.upload', target: connName(c),
+    detail: `${(locals || []).map(lp => { let n = null; try { n = localSize(lp); } catch {} return `${path.basename(lp)} (${fmtSize(n)})`; }).join(', ')} → ${dir}${resume ? ' (resumed)' : ''}${keepPerms ? ' (permissions kept)' : ''}` }),
   'sftp:download': (c, remote, _d, _x, resumeTo) => ({ action: 'file.download', target: connName(c), detail: remote + (resumeTo ? ' (resumed)' : '') }),
   'ssh:kill': (c, pid, force) => ({ action: 'process.kill', target: connName(c), detail: `PID ${pid}${force ? ' (force)' : ''}` }),
   'maint:dropCaches': c => ({ action: 'maintenance.dropCaches', target: connName(c) }),
@@ -2133,10 +2133,11 @@ ipcMain.handle('sftp:revealLocal', (_e, f) => shell.showItemInFolder(ownDownload
 
 // Streams a local file or folder as tar.gz into remote `dir` (created if missing; "~/x" allowed).
 // Compressed here (not by tar) so `onBytes` can count the uncompressed bytes for progress.
-const tarUpload = (conn, local, dir, onBytes, ctl) => new Promise((resolve, reject) => {
+const tarUpload = (conn, local, dir, onBytes, ctl, keepPerms) => new Promise((resolve, reject) => {
   if (!fs.existsSync(local)) return reject(new Error(`Local path not found: ${local}`));
   const d = remoteDir(dir);
-  conn.exec(`mkdir -p ${d} && tar xzf - -C ${d}`, (err, stream) => {
+  // keepPerms → tar p: keep the local permissions instead of applying the server's umask (a root login always keeps them)
+  conn.exec(`mkdir -p ${d} && tar ${keepPerms ? 'xzpf' : 'xzf'} - -C ${d}`, (err, stream) => {
     if (err) return reject(err);
     const t = spawn('tar', ['cf', '-', '-C', path.dirname(local), path.basename(local)],
       { env: { ...process.env, COPYFILE_DISABLE: '1' } }); // no macOS ._ files
@@ -2150,7 +2151,7 @@ const tarUpload = (conn, local, dir, onBytes, ctl) => new Promise((resolve, reje
   });
 });
 
-ipcMain.handle('sftp:upload', async (_e, connId, remoteDir, locals, xferId, resume) => {
+ipcMain.handle('sftp:upload', async (_e, connId, remoteDir, locals, xferId, resume, keepPerms) => {
   if (!locals?.length) {
     const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'openDirectory', 'multiSelections'] });
     if (r.canceled) return 0;
@@ -2165,9 +2166,15 @@ ipcMain.handle('sftp:upload', async (_e, connId, remoteDir, locals, xferId, resu
     const prog = progress(xferId, locals.length === 1 ? path.basename(locals[0]) : `${locals.length} items`, total);
     for (const lp of locals) {
       if (ctl.cancelled) throw CANCELLED();
-      if (!fs.statSync(lp).isDirectory()) await putFile(sftp, lp, rpath.join(remoteDir, path.basename(lp)), prog, ctl, resume);
+      if (!fs.statSync(lp).isDirectory()) {
+        const dest = rpath.join(remoteDir, path.basename(lp));
+        await putFile(sftp, lp, dest, prog, ctl, resume);
+        // File manager "Keep permissions": same mode as the local file (like cp -p / scp -p). Without it SFTP creates files
+        // as 0666 minus the server's umask, and an overwritten file keeps its old mode. Windows has no Unix modes. A refused chmod only warns.
+        if (keepPerms && !winHost) await p(cb => sftp.chmod(dest, fs.statSync(lp).mode & 0o7777, cb)).catch(e => console.warn(`Upload: could not set permissions on ${dest}: ${e.message}`));
+      }
       else if (winHost) await sftpPutDir(sftp, lp, remoteDir, prog, ctl, resume); // no remote shell tricks on Windows: plain SFTP
-      else await tarUpload(getConn(connId).conn, lp, remoteDir, n => prog.add(n), ctl); // folders restart (tar can't resume)
+      else await tarUpload(getConn(connId).conn, lp, remoteDir, n => prog.add(n), ctl, keepPerms); // folders restart (tar can't resume)
     }
     prog.end();
   } catch (e) {
