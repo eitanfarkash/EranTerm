@@ -1602,6 +1602,12 @@ button.icon:has(.tbi):hover { color: var(--accent); }
 .grid.tree.nested .grprow td::before { content: ''; position: absolute; left: 14px; top: 50%; width: 14px; border-top: 1.5px solid var(--line2); }
 /* nested groups: each level (--d) is 24px to the right, with a guide line for every group above */
 .grid:not(.tree) .grprow.sub td { padding-left: calc(12px + var(--d) * 20px); }
+/* list view: groups sit one step under their environment, servers one step under their group */
+#srvTable:not(.tree) { --in: 0px; } #srvTable.nested:not(.tree) { --in: 20px; }
+#srvTable:not(.tree) .grprow td { padding-left: calc(12px + var(--in) + var(--d, 0) * 20px); }
+#srvTable:not(.tree) .srow td:first-child { text-align: left; padding-left: calc(32px + var(--in) + var(--d, 0) * 20px); }
+#srvTable:not(.tree) .srow .sname > :first-child { margin-left: calc((var(--d, 0) - var(--dmax, 0)) * 20px); } /* as in the tree: the name stays next to its dot */
+#srvTable:not(.tree):not([data-f~="state"]) .srow .sname { padding-left: calc(32px + var(--in) + var(--dmax, 0) * 20px); } /* no State column: the name itself is indented */
 .grid.tree { --g0: 20px; } .grid.tree.nested { --g0: 44px; }
 .grid.tree .srow td:first-child, .grid.tree.nested .srow td:first-child { text-align: left; padding-left: calc(var(--g0) + 20px + var(--d, 0) * 24px); }
 .grid.tree .srow td:nth-child(2) > :first-child { margin-left: calc((var(--d, 0) - var(--dmax, 0)) * 24px); } /* the state column is as wide as the deepest row: bring the name back next to its dot */
