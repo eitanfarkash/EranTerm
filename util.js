@@ -189,6 +189,39 @@ function buildRdp({ host, port, username, domain }) {
 }
 
 // Remote directory as a shell word: "~" / "~/x" expand to $HOME, everything else is quoted literally.
+// ---- upload permissions (file manager, non-Windows servers) ----
+// perms: null (server defaults), { keep: true } (the local permissions) or { mode: '644' } (these, as octal).
+const permMode = perms => (perms && /^[0-7]{3}$/.test(perms.mode) ? parseInt(perms.mode, 8) : null);
+// Folders get x wherever r is set, so a chosen 644 still lets you open them (755); like chmod's X.
+const dirMode = m => m | ((m & 0o444) >> 2);
+// Windows has no Unix modes: Node reports every file there as 0666, so "keep" would make uploads writable by everyone.
+const usablePerms = (perms, platform) => (platform === 'win32' && perms?.keep ? null : perms);
+// Remote command that unpacks a folder upload (tar.gz on stdin) into dir. { mode } is applied afterwards, see chmodCmd.
+function untarCmd(dir, perms) {
+  const d = remoteDir(dir);
+  return `mkdir -p ${d} && tar ${perms?.keep ? 'xzpf' : 'xzf'} - -C ${d}`; // p: the local permissions, not the server's umask
+}
+// What a folder upload contains, as paths from its parent ('./dist/a.js'), so only these get the chosen mode and not
+// files the server already had in that folder. Symlinks are left out: chmod would change the file they point to.
+// Folders come deepest first, so a mode that locks a folder can't block the ones inside it.
+function uploadEntries(local) {
+  const fs = require('fs'), path = require('path');
+  const files = [], dirs = [];
+  const walk = (abs, rel) => {
+    dirs.unshift(rel);
+    for (const e of fs.readdirSync(abs, { withFileTypes: true })) {
+      if (e.isDirectory()) walk(path.join(abs, e.name), `${rel}/${e.name}`);
+      else if (e.isFile()) files.push(`${rel}/${e.name}`);
+    }
+  };
+  if (fs.lstatSync(local).isDirectory()) walk(local, `./${path.basename(local)}`);
+  return { files, dirs };
+}
+// Remote command that sets mode on the paths (relative to dir) it reads from stdin, separated by NUL.
+const chmodCmd = (dir, mode) => `cd ${remoteDir(dir)} && xargs -0 chmod ${mode.toString(8).padStart(3, '0')}`;
+// Action Log wording.
+const permsNote = perms => (perms?.keep ? ' (permissions kept)' : permMode(perms) !== null ? ` (permissions ${perms.mode})` : '');
+
 function remoteDir(d) {
   d = String(d ?? '').trim() || '~';
   if (d === '~') return '"$HOME"';
@@ -386,59 +419,7 @@ function menuOrder(items) {
   return sorted.flatMap((it, i) => (i && rank(it)[0] !== rank(sorted[i - 1])[0] ? [{ sep: true }, it] : [it]));
 }
 
-// When each terminal line arrived. A mark { y, t } covers every line after the previous mark up to line y (the cursor when output
-// ended), one per second at most. y counts from the first line ever; `gone` lines have since left the top of the scrollback.
-class LineTimes {
-  constructor() { this.marks = []; this.gone = 0; }
-  add(row, t, empty = false) { // output just ended with the cursor on buffer row `row`; empty: nothing on that row yet
-    const m = this.marks;
-    let y = row + this.gone;
-    while (m.length && m[m.length - 1].y >= y) m.pop(); // the cursor went back up: those lines are written again
-    const last = m[m.length - 1];
-    if (empty && (--y < this.gone || last?.y === y)) return; // the row gets its time when something is written on it
-    if (last && Math.floor(last.t / 1000) === Math.floor(t / 1000)) last.y = y; else m.push({ y, t });
-  }
-  drop(n) { // n lines left the top of the scrollback
-    this.gone += n;
-    if (this.marks.length && this.marks[0].y < this.gone) this.marks.splice(0, this.find(this.gone));
-  }
-  find(y) { // index of the first mark at or after line y
-    let lo = 0, hi = this.marks.length;
-    while (lo < hi) { const mid = (lo + hi) >> 1; if (this.marks[mid].y < y) lo = mid + 1; else hi = mid; }
-    return lo;
-  }
-  at(row) { return this.marks[this.find(row + this.gone)]?.t ?? null; } // null: below the last output
-  // A new width wraps lines differently, but keeps the unwrapped ones: take the marks as "n unwrapped lines above the cursor"…
-  pack(wrapped, cursor) {
-    const out = [];
-    for (let i = this.marks.length - 1, y = cursor, n = 0; i >= 0; i--) {
-      for (const to = this.marks[i].y - this.gone; y > to && y > 0; y--) if (!wrapped(y)) n++;
-      out.push({ n, t: this.marks[i].t });
-    }
-    return out;
-  }
-  // …and put each back on the last row of its line.
-  unpack(packed, wrapped, cursor) {
-    const marks = [];
-    let y = cursor, n = 0;
-    for (const p of packed) {
-      while (n < p.n && y >= 0) { if (!wrapped(y)) n++; y--; }
-      if (y < 0) break;
-      if (marks.length && marks[marks.length - 1].y === y) continue; // same line: the later time stays
-      marks.push({ y, t: p.t });
-    }
-    this.gone = 0;
-    this.marks = marks.reverse();
-  }
-}
-// 14:03:22, with the date in front when it isn't today's
-function lineTimeText(t, now = Date.now()) {
-  const d = new Date(t), p = n => String(n).padStart(2, '0');
-  const time = `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-  return d.toDateString() === new Date(now).toDateString() ? time : `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${time}`;
-}
-
-if (typeof module !== 'undefined') module.exports = { menuOrder, LineTimes, lineTimeText,
+if (typeof module !== 'undefined') module.exports = { permMode, dirMode, usablePerms, untarCmd, uploadEntries, chmodCmd, permsNote, menuOrder,
   arrange, moveId,
   cleanParents, groupPath, groupsUnder, groupTree,
   histPolicy, pruneHist, mergeVcHist, histRows, histView, histCsv,
