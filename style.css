@@ -2210,3 +2210,10 @@ dialog.apps-pick label.bcitem b { font-weight: 500; }
 .prlnote { margin: 0; font-size: 12px; color: var(--warn); }
 .prlnote:empty { display: none; }
 .prlnote.err { color: var(--error); }
+
+/* upload permissions: Owner / Group / Others × Read / Write / Execute */
+.permgrid { display: grid; grid-template-columns: auto repeat(3, 64px); gap: 4px 10px; align-items: center; justify-items: start; margin: 2px 0 6px 24px; }
+.permgrid input { width: auto; margin: 0; }
+.permgrid.off { opacity: .45; }
+.permgrid .permoct { grid-column: 2 / -1; }
+label.row.off { opacity: .45; }
