@@ -456,6 +456,7 @@ $('#groupTab').onclick = async () => {
 const tabIds = () => [...$('#tabs').querySelectorAll('.tab[data-sid]')].map(t => t.dataset.sid);
 const saveTabs = () => { try { localStorage.setItem('openTabs', JSON.stringify(tabIds())); } catch { /* not remembered */ } };
 // File Manager: open folders / download files with one click (default) or a double click. Settings → General.
+const termTimes = () => { try { const v = localStorage.getItem('termTimes'); return ['hover', 'always'].includes(v) ? v : 'off'; } catch { return 'off'; } }; // times beside terminal lines
 const fmSingleClick = () => { try { return localStorage.getItem('fmClick') !== 'double'; } catch { return true; } };
 const restoreTabsOn = () => { try { return localStorage.getItem('restoreTabs') === 'on'; } catch { return false; } };
 
@@ -2269,6 +2270,7 @@ async function openSettings(focusKey = false) {
   const vh = aiSettings.vcHist;
   f.elements.vcHistOn.checked = vh.on; f.elements.vcHistBy.value = vh.by; f.elements.vcHistCount.value = vh.count; f.elements.vcHistDays.value = vh.days;
   paintVcHist();
+  f.elements.termTimes.value = termTimes();
   f.elements.fmClick.value = fmSingleClick() ? 'single' : 'double';
   f.elements.rdpClient.value = aiSettings.rdp.client;
   $('#rdpHint').textContent = aiSettings.rdp.installing ? 'FreeRDP is installing in the background…'
@@ -2731,7 +2733,7 @@ $('#settingsForm').addEventListener('submit', async e => {
       if (r.installing) toast('Installing FreeRDP in the background. You will get a notification when it is ready.');
     }
     if (f.notify.checked && Notification.permission === 'default') Notification.requestPermission();
-    try { localStorage.setItem('aiOn', f.aiOn.checked ? 'on' : 'off'); paintAi(); localStorage.setItem('theme', f.theme.value); localStorage.setItem('notify', f.notify.checked ? 'on' : 'off'); localStorage.setItem('defaultPanel', f.defaultPanel.value); localStorage.setItem('invView', f.invView.value); localStorage.setItem('invStart', f.invStart.value); localStorage.setItem('invRefresh', f.invRefresh.value); localStorage.setItem('restoreTabs', f.restoreTabs.checked ? 'on' : 'off'); localStorage.setItem('fmClick', f.fmClick.value); localStorage.setItem('localHist', JSON.stringify(histPolicy({ by: f.lhBy.value, count: f.lhCount.value, days: f.lhDays.value }))); localHist(); localStorage.setItem('navMode', f.navMode.value); localStorage.setItem('navBg', f.navBg.checked ? 'on' : 'off'); renderNav();
+    try { localStorage.setItem('aiOn', f.aiOn.checked ? 'on' : 'off'); paintAi(); localStorage.setItem('theme', f.theme.value); localStorage.setItem('notify', f.notify.checked ? 'on' : 'off'); localStorage.setItem('defaultPanel', f.defaultPanel.value); localStorage.setItem('invView', f.invView.value); localStorage.setItem('invStart', f.invStart.value); localStorage.setItem('invRefresh', f.invRefresh.value); localStorage.setItem('restoreTabs', f.restoreTabs.checked ? 'on' : 'off'); localStorage.setItem('fmClick', f.fmClick.value); localStorage.setItem('termTimes', f.termTimes.value); for (const term of allTerms.keys()) if (term.element?.isConnected) term.refresh(0, term.rows - 1); localStorage.setItem('localHist', JSON.stringify(histPolicy({ by: f.lhBy.value, count: f.lhCount.value, days: f.lhDays.value }))); localHist(); localStorage.setItem('navMode', f.navMode.value); localStorage.setItem('navBg', f.navBg.checked ? 'on' : 'off'); renderNav();
       localStorage.setItem('menuHidden', JSON.stringify(MENU_ITEMS.filter(id => !f['menu_' + id].checked)));
       localStorage.setItem('menuStart', f.menuStart.value); localStorage.setItem('menuAuto', f.menuAuto.checked ? 'on' : 'off'); localStorage.setItem('menuAutoSec', f.menuAutoSec.value);
       applyMenu(); if (MENU_ITEMS.some(id => !f['menu_' + id].checked && $('#' + id).classList.contains('active'))) setMode('all');
@@ -3043,6 +3045,52 @@ try { document.body.classList.toggle('noLogSrc', localStorage.getItem('logSrc') 
 document.addEventListener('click', e => { if (e.target.closest('.lsrcHide')) setLogSrc(false); else if (e.target.closest('.lsrcShow')) setLogSrc(true); });
 const pasteAsScript = term => navigator.clipboard.readText().then(t => t && term.paste('```\n' + t.replace(/\n+$/, '') + '\n```')); // paste() goes through onData: Broadcast gets it too
 
+// Remembers when each line arrived and shows it at the right: never (the default), while the pointer is on the scrollbar, or always (Settings → General).
+function lineTimes(term, host) {
+  const lt = new LineTimes(), buf = term.buffer.normal; // full-screen programs (the alternate screen) have no scrollback
+  const col = el('div', { className: 'ltimes', hidden: true });
+  host.append(col);
+  const wrapped = y => !!buf.getLine(y)?.isWrapped;
+  const cursor = () => buf.baseY + buf.cursorY;
+  // xterm doesn't tell how many lines left a full scrollback; a marker moves up with them. It sits just above the screen,
+  // because clearing the screen removes the markers on it.
+  let pin = null, pinRow = 0, pinBase = 0;
+  const repin = () => { pin?.dispose(); pinBase = buf.baseY; pinRow = Math.max(0, buf.baseY - 1); pin = term.registerMarker(pinRow - cursor()); };
+  const sync = () => {
+    if (!pin) return;
+    if (pin.line >= 0) { if (pin.line < pinRow) lt.drop(pinRow - pin.line); } else if (pinBase) lt.drop(pinBase); // the whole scrollback was cleared
+  };
+  term.onWriteParsed(() => {
+    if (term.buffer.active.type !== 'normal') return;
+    sync(); lt.add(cursor(), Date.now(), !buf.getLine(cursor())?.translateToString(true)); repin();
+  });
+  let over = false;
+  const paint = () => {
+    const mode = termTimes(), on = (mode === 'always' || (mode === 'hover' && over)) && term.buffer.active.type === 'normal' && term.options.fontSize !== MINI_FONT;
+    col.hidden = !on;
+    if (!on) return;
+    const hr = host.getBoundingClientRect(), sr = term.element.querySelector('.xterm-screen').getBoundingClientRect(), ch = sr.height / term.rows, end = cursor(), now = Date.now();
+    col.style.cssText = `top:${sr.top - hr.top}px;font-size:${term.options.fontSize - 1}px;line-height:${ch}px`;
+    col.replaceChildren(...Array.from({ length: term.rows }, (_, i) => {
+      const y = buf.viewportY + i, t = y <= end ? lt.at(y) : null;
+      return el('div', { textContent: t ? lineTimeText(t, now) : '', style: `height:${ch}px` });
+    }));
+  };
+  const hover = on => { if (on !== over) { over = on; paint(); } };
+  host.addEventListener('pointermove', e => { if (!e.buttons) hover(e.clientX >= host.getBoundingClientRect().right - 20); }); // a drag that began on the scrollbar keeps them
+  host.addEventListener('pointerleave', () => hover(false));
+  term.onRender(() => { if (!col.hidden || termTimes() === 'always') paint(); }); // new output, scrolling, resizing
+  return {
+    rewrap(resize) {
+      sync();
+      const packed = lt.pack(wrapped, cursor());
+      resize();
+      lt.unpack(packed, wrapped, cursor());
+      if (term.buffer.active.type === 'normal') repin();
+      else { pinRow = Math.max(0, pin?.line ?? 0); pinBase = pin?.line >= 0 ? buf.baseY : 0; } // markers can't be set now; this one was moved along
+    },
+  };
+}
 // opts.input(data): where typed keys go (Broadcast sends them to many shells); default: this shell.
 function makeTerm(host, connId, cwd, serverId, opts = {}) {
   const term = new Terminal({
@@ -3056,7 +3104,12 @@ function makeTerm(host, connId, cwd, serverId, opts = {}) {
   term.open(host);
   const t = { term, id: null };
   const send = d => (opts.input ? opts.input(d) : api.ssh.write(t.id, d));
-  const refit = () => { if (host.offsetParent) fit.fit(); };
+  const refit = () => {
+    if (!host.offsetParent) return;
+    const cols = fit.proposeDimensions()?.cols;
+    if (cols && cols !== term.cols) times.rewrap(() => fit.fit()); else fit.fit();
+  };
+  const times = lineTimes(term, host);
   const ro = new ResizeObserver(refit); // handles window resize and hidden->shown
   ro.observe(host);
   refit();
